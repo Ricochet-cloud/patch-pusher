@@ -26,6 +26,24 @@
     return out;
   }
 
+  // 패치는 내부적으로 "바이트 문자열"(문자 1개 = 바이트 1개)로 다룸 → UTF-8이 아닌 파일도 바이트 그대로 보존
+  function toLatin1(bytes) {
+    let out = '';
+    for (let i = 0; i < bytes.length; i += 0x8000) out += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+    return out;
+  }
+  function fromLatin1(str) {
+    const out = new Uint8Array(str.length);
+    for (let i = 0; i < str.length; i++) out[i] = str.charCodeAt(i) & 255;
+    return out;
+  }
+  // 바이트 문자열 → 사람이 읽는 UTF-8 문자열 (경로·메시지·미리보기용)
+  function u8(s) {
+    if (s == null) return s;
+    for (let i = 0; i < s.length; i++) if (s.charCodeAt(i) > 255) return s;
+    return utf8.decode(fromLatin1(s));
+  }
+
   function qDecode(txt) {
     const arr = [];
     for (let i = 0; i < txt.length; i++) {
@@ -72,26 +90,25 @@
   }
 
   // git의 "따옴표+8진수" 경로 (한글 파일명 등) 복원
+  // git의 "따옴표+8진수" 경로 → 바이트 문자열 (나중에 u8로 UTF-8 변환)
   function unquotePath(p) {
     if (!(p.length >= 2 && p[0] === '"' && p[p.length - 1] === '"')) return p;
     const s = p.slice(1, -1);
     const map = { n: 10, t: 9, r: 13, a: 7, b: 8, f: 12, v: 11, '"': 34, '\\': 92 };
-    const bytes = [];
+    let out = '';
     for (let i = 0; i < s.length; i++) {
       const c = s[i];
       if (c === '\\' && i + 1 < s.length) {
         const n = s[i + 1];
         if (/[0-7]/.test(n)) {
           const oct = s.substr(i + 1, 3).match(/^[0-7]{1,3}/)[0];
-          bytes.push(parseInt(oct, 8));
+          out += String.fromCharCode(parseInt(oct, 8) & 255);
           i += oct.length;
-        } else if (n in map) { bytes.push(map[n]); i++; }
-        else { for (const b of enc.encode(n)) bytes.push(b); i++; }
-      } else {
-        for (const b of enc.encode(c)) bytes.push(b);
-      }
+        } else if (n in map) { out += String.fromCharCode(map[n]); i++; }
+        else { out += n; i++; }
+      } else out += c;
     }
-    return utf8.decode(new Uint8Array(bytes));
+    return out;
   }
 
   function readPathToken(s) {
@@ -138,6 +155,94 @@
     return strip(p, prefix);
   }
 
+  // ---------- 바이너리 (git base85 + zlib + delta) ----------
+  const B85 = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz!#$%&()*+-;<=>?@^_`{|}~';
+  const B85_DEC = new Int16Array(128).fill(-1);
+  for (let k = 0; k < B85.length; k++) B85_DEC[B85.charCodeAt(k)] = k;
+
+  function decodeB85Line(line) {
+    const c = line.charCodeAt(0);
+    let len;
+    if (c >= 65 && c <= 90) len = c - 64;
+    else if (c >= 97 && c <= 122) len = c - 96 + 26;
+    else throw new PatchError('바이너리 패치 데이터가 깨졌어요');
+    const data = line.slice(1);
+    if (data.length !== Math.ceil(len / 4) * 5) throw new PatchError('바이너리 패치 데이터 길이가 안 맞아요');
+    const out = new Uint8Array(Math.ceil(len / 4) * 4);
+    for (let g = 0, o = 0; g < data.length; g += 5, o += 4) {
+      let acc = 0;
+      for (let k = 0; k < 5; k++) {
+        const v = B85_DEC[data.charCodeAt(g + k)];
+        if (v === undefined || v < 0) throw new PatchError('바이너리 패치에 잘못된 문자가 있어요');
+        acc = acc * 85 + v;
+      }
+      out[o] = (acc >>> 24) & 255; out[o + 1] = (acc >>> 16) & 255; out[o + 2] = (acc >>> 8) & 255; out[o + 3] = acc & 255;
+    }
+    return out.subarray(0, len);
+  }
+
+  // lines[i]가 "literal N" / "delta N" 인 블록 하나 읽기
+  function readBinaryBlock(lines, i) {
+    const m = (lines[i] || '').match(/^(literal|delta) (\d+)$/);
+    if (!m) return null;
+    const chunks = [];
+    i++;
+    while (i < lines.length && lines[i] !== '') { chunks.push(decodeB85Line(lines[i])); i++; }
+    return { block: { type: m[1], size: +m[2], data: concatBytes(chunks) }, next: i + 1 };
+  }
+
+  async function inflate(bytes) {
+    const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate'));
+    return new Uint8Array(await new Response(stream).arrayBuffer());
+  }
+
+  function applyDelta(src, delta) {
+    let i = 0;
+    const readVar = () => {
+      let v = 0, mul = 1, b;
+      do { b = delta[i++]; v += (b & 0x7f) * mul; mul *= 128; } while (b & 0x80);
+      return v;
+    };
+    const srcSize = readVar();
+    if (srcSize !== src.length) throw new PatchError('바이너리 원본 크기가 패치와 달라요 (브랜치가 달라졌을 수 있어요)');
+    const out = new Uint8Array(readVar());
+    let o = 0;
+    while (i < delta.length) {
+      const cmd = delta[i++];
+      if (cmd & 0x80) {
+        let off = 0, size = 0;
+        if (cmd & 0x01) off += delta[i++];
+        if (cmd & 0x02) off += delta[i++] * 0x100;
+        if (cmd & 0x04) off += delta[i++] * 0x10000;
+        if (cmd & 0x08) off += delta[i++] * 0x1000000;
+        if (cmd & 0x10) size += delta[i++];
+        if (cmd & 0x20) size += delta[i++] * 0x100;
+        if (cmd & 0x40) size += delta[i++] * 0x10000;
+        if (size === 0) size = 0x10000;
+        if (off + size > src.length || o + size > out.length) throw new PatchError('바이너리 delta가 잘못됐어요');
+        out.set(src.subarray(off, off + size), o); o += size;
+      } else if (cmd) {
+        if (o + cmd > out.length) throw new PatchError('바이너리 delta가 잘못됐어요');
+        out.set(delta.subarray(i, i + cmd), o); o += cmd; i += cmd;
+      } else throw new PatchError('바이너리 delta가 잘못됐어요');
+    }
+    if (o !== out.length) throw new PatchError('바이너리 delta 결과 크기가 안 맞아요');
+    return out;
+  }
+
+  async function applyBinary(block, src) {
+    const raw = await inflate(block.data);
+    if (raw.length !== block.size) throw new PatchError('바이너리 패치 압축 해제 크기가 안 맞아요');
+    return block.type === 'literal' ? raw : applyDelta(src, raw);
+  }
+
+  async function gitBlobSha(bytes) {
+    const head = enc.encode(`blob ${bytes.length}\0`);
+    const buf = concatBytes([head, bytes]);
+    const h = new Uint8Array(await crypto.subtle.digest('SHA-1', buf));
+    return [...h].map((b) => b.toString(16).padStart(2, '0')).join('');
+  }
+
   // ---------- diff 파싱 ----------
   function parseDiff(lines) {
     const files = [];
@@ -148,8 +253,8 @@
       const [ga, gb] = parseGitLine(line.slice(11));
       const f = {
         oldPath: ga, newPath: gb, type: 'modify',
-        oldMode: null, newMode: null, hunks: [], binary: false,
-        adds: 0, dels: 0,
+        oldMode: null, newMode: null, hunks: [], binary: false, binaryPatch: null,
+        oldHash: null, newHash: null, adds: 0, dels: 0,
       };
       let minus, plus, from = null, to = null, sawMinus = false, sawPlus = false;
       i++;
@@ -166,7 +271,16 @@
         else if (l.startsWith('copy to ')) { f.type = 'copy'; to = unquotePath(l.slice(8)); }
         else if (l.startsWith('--- ')) { minus = parseHeaderPath(l.slice(4), 'a/'); sawMinus = true; }
         else if (l.startsWith('+++ ')) { plus = parseHeaderPath(l.slice(4), 'b/'); sawPlus = true; }
-        else if (l.startsWith('GIT binary patch') || (l.startsWith('Binary files ') && l.endsWith(' differ'))) f.binary = true;
+        else if (l.startsWith('index ')) {
+          const im = l.match(/^index ([0-9a-f]+)\.\.([0-9a-f]+)/);
+          if (im) { f.oldHash = im[1]; f.newHash = im[2]; }
+        } else if (l === 'GIT binary patch') {
+          const fwd = readBinaryBlock(lines, i + 1);
+          if (!fwd) throw new PatchError(`바이너리 패치 형식이 이상해요: ${f.newPath || f.oldPath}`);
+          const rev = readBinaryBlock(lines, fwd.next);
+          f.binaryPatch = { forward: fwd.block, reverse: rev ? rev.block : null };
+          i = (rev ? rev.next : fwd.next) - 1;
+        } else if (l.startsWith('Binary files ') && l.endsWith(' differ')) f.binary = true;
       }
       if (from != null) f.oldPath = from; else if (sawMinus && minus != null) f.oldPath = minus;
       if (to != null) f.newPath = to; else if (sawPlus && plus != null) f.newPath = plus;
@@ -174,6 +288,8 @@
       if (sawPlus && plus === null) f.type = 'delete';
       if (f.type === 'add') f.oldPath = null;
       if (f.type === 'delete') f.newPath = null;
+      f.oldPath = u8(f.oldPath);
+      f.newPath = u8(f.newPath);
 
       while (i < lines.length && lines[i].startsWith('@@ ')) {
         const m = lines[i].match(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/);
@@ -238,14 +354,14 @@
     const bodyLines = lines.slice(i, j).map((l) => l.replace(/\s+$/, ''));
     while (bodyLines.length && bodyLines[0] === '') bodyLines.shift();
     while (bodyLines.length && bodyLines[bodyLines.length - 1] === '') bodyLines.pop();
-    const body = bodyLines.join('\n');
+    const body = u8(bodyLines.join('\n'));
 
-    const subject = decodeMimeWords(headers.subject || '')
+    const subject = decodeMimeWords(u8(headers.subject || ''))
       .replace(/\s+/g, ' ').trim()
       .replace(/^(\[[^\]]*\]\s*)+/, '').trim();
 
     let author = null;
-    const from = decodeMimeWords(headers.from || '').trim();
+    const from = decodeMimeWords(u8(headers.from || '')).trim();
     const fm = from.match(/^"?(.*?)"?\s*<([^>]+)>$/);
     if (fm && fm[2]) {
       author = { name: fm[1].trim() || fm[2], email: fm[2].trim() };
@@ -256,8 +372,10 @@
     return { subject: subject || '(제목 없음)', message, author, files: parseDiff(lines.slice(j)), plain: false };
   }
 
-  function parsePatchText(text) {
-    if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
+  function parsePatchText(input) {
+    const bytes = typeof input === 'string' ? enc.encode(input) : input;
+    let text = toLatin1(bytes);
+    if (text.startsWith('\xef\xbb\xbf')) text = text.slice(3);
     let lines = text.split('\n');
     const nonEmpty = lines.filter((l) => l.length);
     // 패치 파일 전체가 CRLF로 바뀐 경우(윈도우 편집기 저장 등)만 되돌림
@@ -326,7 +444,9 @@
     return lines.join('\n') + (eol && lines.length ? '\n' : '');
   }
 
-  // ---------- 시리즈 적용 (repo 인터페이스: getEntry(path)→{mode,sha}|null, getText(sha)→string) ----------
+  // ---------- 시리즈 적용 ----------
+  // repo 인터페이스: getEntry(path) → {mode, sha} | null,  getBytes(sha, path) → Uint8Array
+  // 결과 changes: path → {mode, bytes} | {mode, sha} | null(삭제)
   async function buildSeries(patches, repo, opts = {}) {
     const overlay = new Map();
     const cur = async (path) => {
@@ -334,10 +454,20 @@
       const e = await repo.getEntry(path);
       return e ? { mode: e.mode, sha: e.sha } : null;
     };
-    const textOf = async (e, path) => {
-      if (e.text !== undefined) return e.text;
+    const bytesOf = async (e, path) => {
+      if (e.bytes !== undefined) return e.bytes;
       if (e.mode === '160000') throw new PatchError(`서브모듈은 지원하지 않아요: ${path}`);
-      return repo.getText(e.sha, path);
+      return repo.getBytes(e.sha, path);
+    };
+    const textOf = async (e, path) => toLatin1(await bytesOf(e, path));
+    const binaryResult = async (f, src) => {
+      const name = f.newPath || f.oldPath;
+      const out = await applyBinary(f.binaryPatch.forward, src);
+      if (f.newHash && !/^0+$/.test(f.newHash)) {
+        const sha = await gitBlobSha(out);
+        if (!sha.startsWith(f.newHash)) throw new PatchError(`바이너리 결과가 패치와 달라요: ${name} (원본 파일이 다를 수 있어요)`);
+      }
+      return out;
     };
 
     const results = [];
@@ -346,14 +476,17 @@
       const set = (path, v) => { overlay.set(path, v); changes.set(path, v); };
       for (const f of p.files) {
         const name = f.newPath || f.oldPath;
-        if (f.binary) throw new PatchError(`바이너리 변경은 지원하지 않아요: ${name}`);
+        if (f.binary) throw new PatchError(`바이너리 내용이 빠진 패치예요: ${name}\n(git diff --binary 또는 git format-patch로 다시 만들어 주세요)`);
         if (f.type === 'add') {
           if (await cur(f.newPath)) throw new PatchError(`이미 있는 파일을 새로 추가하려고 해요: ${f.newPath}`);
-          set(f.newPath, { mode: f.newMode || '100644', text: applyHunks('', f.hunks, f.newPath) });
+          if (f.binaryPatch) set(f.newPath, { mode: f.newMode || '100644', bytes: await binaryResult(f, new Uint8Array(0)) });
+          else set(f.newPath, { mode: f.newMode || '100644', bytes: fromLatin1(applyHunks('', f.hunks, f.newPath)) });
         } else if (f.type === 'delete') {
           const e = await cur(f.oldPath);
           if (!e) throw new PatchError(`지울 파일이 없어요: ${f.oldPath}`);
-          if (f.hunks.length) {
+          if (f.binaryPatch) {
+            if (f.oldHash && e.sha && !e.sha.startsWith(f.oldHash)) throw new PatchError(`지울 파일 내용이 패치와 달라요: ${f.oldPath}`);
+          } else if (f.hunks.length) {
             const left = applyHunks(await textOf(e, f.oldPath), f.hunks, f.oldPath);
             if (left !== '') throw new PatchError(`지울 파일 내용이 패치와 달라요: ${f.oldPath}`);
           }
@@ -366,8 +499,10 @@
           }
           const mode = f.newMode || e.mode;
           let entry;
-          if (f.hunks.length) entry = { mode, text: applyHunks(await textOf(e, f.oldPath), f.hunks, f.oldPath) };
-          else entry = e.text !== undefined ? { mode, text: e.text } : { mode, sha: e.sha };
+          if (f.binaryPatch) entry = { mode, bytes: await binaryResult(f, await bytesOf(e, f.oldPath)) };
+          else if (f.hunks.length) entry = { mode, bytes: fromLatin1(applyHunks(await textOf(e, f.oldPath), f.hunks, f.oldPath)) };
+          else if (e.bytes !== undefined) entry = { mode, bytes: e.bytes };
+          else entry = { mode, sha: e.sha };
           if (f.type === 'rename' && f.newPath !== f.oldPath) set(f.oldPath, null);
           set(f.newPath, entry);
         }
@@ -382,7 +517,7 @@
     return results;
   }
 
-  const api = { parsePatchText, applyHunks, buildSeries, decodeMimeWords, unquotePath, b64ToBytes, PatchError };
+  const api = { parsePatchText, applyHunks, buildSeries, decodeMimeWords, unquotePath, b64ToBytes, gitBlobSha, u8, PatchError };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.PatchLib = api;
 })(typeof self !== 'undefined' ? self : this);

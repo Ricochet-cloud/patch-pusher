@@ -1,5 +1,5 @@
 /* Patch Pusher — service worker (오프라인 셸 + 안드로이드 공유 대상) */
-const SHELL_CACHE = 'pp-shell-v3';
+const SHELL_CACHE = 'pp-shell-v4';
 const SHARE_CACHE = 'pp-share';
 const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'patchlib.js', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png'];
 

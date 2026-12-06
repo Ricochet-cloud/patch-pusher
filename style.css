@@ -176,3 +176,27 @@ details#pasteBox summary { cursor: pointer; color: var(--muted); font-size: 13px
 .patch-head strong.edited::after { content: ' · 수정됨'; color: var(--amber); font-size: 12px; font-weight: 600; }
 .msg-editor { margin: 8px 0 4px; font-size: 13px; }
 .patch > .chip { margin-bottom: 6px; padding: 3px 10px; font-size: 12px; }
+.stat .bin { color: var(--amber); }
+
+/* --- 토큰 만료 배너 --- */
+.banner {
+  padding: 10px 14px; border-radius: 10px; font-size: 13px; font-weight: 600;
+  background: rgba(210, 153, 34, .15); color: var(--amber); border: 1px solid var(--amber);
+}
+.banner.err { background: var(--del-bg); color: var(--red); border-color: var(--red); }
+.banner a { color: var(--blue); white-space: nowrap; }
+
+/* --- 푸시 기록 --- */
+.hist-head { display: flex; align-items: center; justify-content: space-between; }
+.hist-head h2 { margin: 0; }
+.hist { list-style: none; margin: 10px 0 0; padding: 0; }
+.hist > li { border-top: 1px solid var(--line); padding: 10px 0; }
+.hist > li.undone { opacity: .6; }
+.hist-top { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.hist-time { color: var(--muted); flex: none; font-variant-numeric: tabular-nums; }
+.hist-repo { font-weight: 700; word-break: break-all; }
+.tag { font-size: 11px; font-weight: 700; padding: 0 6px; border-radius: 6px; border: 1px solid var(--muted); color: var(--muted); flex: none; }
+.hist-subj { margin: 2px 0 4px; padding-left: 18px; font-size: 13px; }
+.hist-subj li { word-break: break-word; }
+.hist-links { display: flex; gap: 14px; font-size: 13px; }
+.hist-links a { color: var(--blue); text-decoration: none; font-weight: 600; }

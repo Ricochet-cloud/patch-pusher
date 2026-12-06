@@ -16,11 +16,14 @@
     <div class="brand"><img src="icons/icon-192.png" alt=""><span>Patch Pusher</span></div>
     <div class="top-actions">
       <button id="btnInstall" class="chip hidden">앱 설치</button>
+      <button id="btnHistory" class="icon-btn" aria-label="푸시 기록">🕘</button>
       <button id="btnSettings" class="icon-btn" aria-label="설정">⚙</button>
     </div>
   </header>
 
   <main>
+    <div id="expBanner" class="banner hidden"></div>
+
     <section id="secLast" class="card last hidden">
       <div class="last-row">
         <div class="last-text">
@@ -32,6 +35,14 @@
       </div>
     </section>
 
+    <section id="secHistory" class="card hidden">
+      <div class="hist-head">
+        <h2>푸시 기록</h2>
+        <button id="btnHistClear" class="chip">기록 지우기</button>
+      </div>
+      <ul id="histList" class="hist"></ul>
+    </section>
+
     <section id="secSettings" class="card hidden">
       <h2>GitHub 토큰</h2>
       <p class="hint">Fine-grained 토큰 → Repository permissions의 <b>Contents: Read and write</b>. 토큰은 이 기기에만 저장돼요.</p>
@@ -41,6 +52,9 @@
         <button id="btnClearToken" class="btn ghost">지우기</button>
       </div>
       <p id="userInfo" class="hint"></p>
+      <label class="field"><span>토큰 만료일 <small id="expSrc"></small></span>
+        <input id="tokenExp" type="date">
+      </label>
     </section>
 
     <section class="card">

@@ -2,13 +2,23 @@
 (() => {
   'use strict';
   const $ = (id) => document.getElementById(id);
-  const KEY = { token: 'pp.token', repo: 'pp.repo', branch: 'pp.branch:' };
+  const KEY = { token: 'pp.token', repo: 'pp.repo', branch: 'pp.branch:', exp: 'pp.tokenExp', hist: 'pp.history' };
   const ls = {
     get: (k) => { try { return localStorage.getItem(k); } catch (e) { return null; } },
     set: (k, v) => { try { localStorage.setItem(k, v); } catch (e) { /* ignore */ } },
     del: (k) => { try { localStorage.removeItem(k); } catch (e) { /* ignore */ } },
   };
   const dec = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+  const bytesToB64 = (bytes) => {
+    let bin = '';
+    for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+    return btoa(bin);
+  };
+  const fmtSize = (blk) => {
+    if (blk.type === 'delta') return '변경';
+    const n = blk.size;
+    return n < 1024 ? `${n}B` : n < 1048576 ? `${(n / 1024).toFixed(1)}KB` : `${(n / 1048576).toFixed(1)}MB`;
+  };
   const encPath = (p) => p.split('/').map(encodeURIComponent).join('/');
   const el = (tag, cls, text) => {
     const e = document.createElement(tag);
@@ -24,6 +34,7 @@
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
   // ---------- GitHub API ----------
+  let lastHeaders = null;
   async function gh(path, { method = 'GET', body } = {}) {
     const headers = {
       Accept: 'application/vnd.github+json',
@@ -34,6 +45,7 @@
     const res = await fetch('https://api.github.com' + path, {
       method, headers, cache: 'no-store', body: body ? JSON.stringify(body) : undefined,
     });
+    lastHeaders = res.headers;
     if (!res.ok) {
       let msg = '';
       try { msg = (await res.json()).message || ''; } catch (e) { /* ignore */ }
@@ -71,6 +83,14 @@
     try {
       const u = await gh('/user');
       $('userInfo').textContent = `@${u.login} 계정으로 연결됨`;
+      const exp = parseExp(lastHeaders && lastHeaders.get('github-authentication-token-expiration'));
+      if (exp) {
+        ls.set(KEY.exp, exp.toISOString());
+        $('expSrc').textContent = '(GitHub에서 자동 확인)';
+      } else if (!ls.get(KEY.exp)) {
+        $('expSrc').textContent = '(자동 확인 안 됨 — 알고 있으면 직접 입력)';
+      }
+      renderExp();
       return true;
     } catch (e) {
       $('userInfo').textContent = e.message;
@@ -85,6 +105,8 @@
     if (!v) return;
     token = v;
     ls.set(KEY.token, v);
+    ls.del(KEY.exp);
+    $('expSrc').textContent = '';
     $('token').value = '';
     if (await checkUser()) {
       toggleSettings(false);
@@ -94,6 +116,8 @@
   $('btnClearToken').addEventListener('click', () => {
     token = '';
     ls.del(KEY.token);
+    ls.del(KEY.exp);
+    renderExp();
     $('userInfo').textContent = '토큰을 지웠어요.';
     $('repoSel').replaceChildren();
     $('branchSel').replaceChildren();
@@ -311,7 +335,12 @@
 
   function loadParts(parts) {
     parts.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
-    const text = parts.map((p) => p.text).join('\n');
+    const chunks = [];
+    parts.forEach((p, k) => { if (k) chunks.push(new Uint8Array([10])); chunks.push(p.bytes); });
+    const total = chunks.reduce((n, c) => n + c.length, 0);
+    const text = new Uint8Array(total);
+    let o = 0;
+    for (const c of chunks) { text.set(c, o); o += c.length; }
     showPatchError('');
     $('secLog').classList.add('hidden');
     try {
@@ -330,7 +359,7 @@
   $('fileInput').addEventListener('change', async (e) => {
     const files = [...e.target.files];
     if (!files.length) return;
-    const parts = await Promise.all(files.map(async (f) => ({ name: f.name, text: await f.text() })));
+    const parts = await Promise.all(files.map(async (f) => ({ name: f.name, bytes: new Uint8Array(await f.arrayBuffer()) })));
     e.target.value = '';
     loadParts(parts);
   });
@@ -338,7 +367,7 @@
   $('btnPaste').addEventListener('click', () => {
     const t = $('pasteText').value;
     if (!t.trim()) return;
-    loadParts([{ name: '붙여넣은 패치', text: t }]);
+    loadParts([{ name: '붙여넣은 패치', bytes: new TextEncoder().encode(t) }]);
     $('pasteBox').open = false;
   });
 
@@ -357,9 +386,9 @@
       const parts = [];
       for (let i = 0; i < meta.count; i++) {
         const r = await c.match(key(i));
-        if (r) parts.push({ name: decodeURIComponent(r.headers.get('X-Name') || 'shared.patch'), text: await r.text() });
+        if (r) parts.push({ name: decodeURIComponent(r.headers.get('X-Name') || 'shared.patch'), bytes: new Uint8Array(await r.arrayBuffer()) });
       }
-      if (!parts.length && meta.text) parts.push({ name: '공유받은 텍스트', text: meta.text });
+      if (!parts.length && meta.text) parts.push({ name: '공유받은 텍스트', bytes: new TextEncoder().encode(meta.text) });
       for (const k of await c.keys()) await c.delete(k);
       if (parts.length) loadParts(parts);
       else showPatchError('공유받은 내용이 비어 있어요.');
@@ -375,10 +404,10 @@
     const pre = el('pre', 'diff');
     let count = 0;
     for (const h of f.hunks) {
-      pre.append(el('span', 'hunk', h.header + '\n'));
+      pre.append(el('span', 'hunk', PatchLib.u8(h.header) + '\n'));
       for (const l of h.lines) {
         if (++count > 1500) { pre.append(el('span', 'hunk', '… (너무 길어서 생략)\n')); return pre; }
-        pre.append(el('span', l.t === '+' ? 'add' : l.t === '-' ? 'del' : 'ctx', l.t + l.s + '\n'));
+        pre.append(el('span', l.t === '+' ? 'add' : l.t === '-' ? 'del' : 'ctx', l.t + PatchLib.u8(l.s) + '\n'));
       }
     }
     if (!f.hunks.length) pre.append(el('span', 'hunk', '내용 변경 없음'));
@@ -445,7 +474,8 @@
         const name = f.type === 'rename' || f.type === 'copy' ? `${f.oldPath} → ${f.newPath}` : (f.newPath || f.oldPath);
         sum.append(el('span', 'path', name));
         const st = el('span', 'stat');
-        if (f.binary) st.append(el('span', 'warn', '바이너리 ✕'));
+        if (f.binary) st.append(el('span', 'warn', '바이너리 내용 없음 ✕'));
+        else if (f.binaryPatch) st.append(el('span', 'bin', `바이너리 ${fmtSize(f.binaryPatch.forward)}`));
         else {
           if (f.adds) st.append(el('span', 'plus', `+${f.adds}`));
           if (f.dels) st.append(el('span', 'minus', `−${f.dels}`));
@@ -463,7 +493,7 @@
       box.append(card);
     });
     const bin = patches.some((p) => p.files.some((f) => f.binary));
-    $('summary').textContent = `커밋 ${patches.length}개 · 파일 ${files}개 · +${adds} −${dels}` + (bin ? ' · ⚠ 바이너리 변경은 지원 안 돼요' : '');
+    $('summary').textContent = `커밋 ${patches.length}개 · 파일 ${files}개 · +${adds} −${dels}` + (bin ? ' · ⚠ 바이너리 내용이 빠진 파일이 있어요 (git diff --binary로 다시 만들어 주세요)' : '');
   }
 
   function updatePushBtn() {
@@ -541,11 +571,9 @@
             throw e;
           }
         },
-        getText: async (sha, path) => {
+        getBytes: async (sha) => {
           const b = await gh(`/repos/${full}/git/blobs/${sha}`);
-          const bytes = b.encoding === 'base64' ? PatchLib.b64ToBytes(b.content) : new TextEncoder().encode(b.content);
-          try { return dec.decode(bytes); }
-          catch (e) { throw new PatchLib.PatchError(`UTF-8 텍스트가 아니라서 적용할 수 없어요: ${path}`); }
+          return b.encoding === 'base64' ? PatchLib.b64ToBytes(b.content) : new TextEncoder().encode(b.content);
         },
       };
 
@@ -556,13 +584,19 @@
       let parent = baseSha, parentTree = baseCommit.tree.sha;
       const made = [];
       for (const [k, r] of results.entries()) {
-        const entries = [...r.changes].map(([path, e]) => {
-          if (e === null) return { path, mode: '100644', type: 'blob', sha: null };
+        const entries = [];
+        for (const [path, e] of r.changes) {
+          if (e === null) { entries.push({ path, mode: '100644', type: 'blob', sha: null }); continue; }
           const type = e.mode === '160000' ? 'commit' : 'blob';
-          return e.text !== undefined
-            ? { path, mode: e.mode, type, content: e.text }
-            : { path, mode: e.mode, type, sha: e.sha };
-        });
+          if (e.bytes === undefined) { entries.push({ path, mode: e.mode, type, sha: e.sha }); continue; }
+          let text = null;
+          try { text = dec.decode(e.bytes); } catch (err) { text = null; }
+          if (text !== null) entries.push({ path, mode: e.mode, type, content: text });
+          else {
+            const blob = await gh(`/repos/${full}/git/blobs`, { method: 'POST', body: { content: bytesToB64(e.bytes), encoding: 'base64' } });
+            entries.push({ path, mode: e.mode, type, sha: blob.sha });
+          }
+        }
         let treeSha = parentTree;
         if (entries.length) {
           const t = await gh(`/repos/${full}/git/trees`, { method: 'POST', body: { base_tree: parentTree, tree: entries } });
@@ -628,6 +662,10 @@
         before: baseSha, after: parent, count: made.length,
         subject: made.length ? made[made.length - 1].subject : '', at: Date.now(),
       });
+      addHist({
+        at: Date.now(), full, branch: prMode ? newBranch : branch, base: branch, mode: prMode ? 'pr' : 'direct',
+        prUrl, before: baseSha, after: parent, count: made.length, subjects: made.map((m) => m.subject),
+      });
       if (prMode) { $('newBranch').value = autoBranchName(); }
       watchDeploy(full, parent);
     } catch (e) {
@@ -686,6 +724,7 @@
       if (isPr) {
         await gh(`/repos/${last.full}/git/refs/heads/${encPath(last.branch)}`, { method: 'DELETE' });
         saveLast({ ...last, undone: true });
+        markHistUndone(last.after);
         log(`🗑 ${last.full} 의 브랜치 ${last.branch} 를 삭제했어요`, 'ok');
       } else {
         try {
@@ -695,6 +734,7 @@
           throw e;
         }
         saveLast({ ...last, undone: true });
+        markHistUndone(last.after);
         log(`↩ ${last.full} @ ${last.branch} 를 ${last.before.slice(0, 7)} 으로 되돌렸어요`, 'ok');
         watchDeploy(last.full, last.before);
       }
@@ -799,6 +839,91 @@
     }
   }
 
+  // ---------- 토큰 만료 알림 ----------
+  const p2 = (n) => String(n).padStart(2, '0');
+  function parseExp(h) {
+    if (!h) return null;
+    const m = h.trim().match(/^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}(?::\d{2})?)\s*(UTC|Z|[+-]\d{2}:?\d{2})?$/);
+    let d;
+    if (m) {
+      const tz = !m[3] || m[3] === 'UTC' || m[3] === 'Z' ? 'Z' : m[3].replace(/^([+-]\d{2})(\d{2})$/, '$1:$2');
+      d = new Date(`${m[1]}T${m[2]}${tz}`);
+    } else d = new Date(h);
+    return isNaN(d) ? null : d;
+  }
+  function renderExp() {
+    const v = ls.get(KEY.exp);
+    const banner = $('expBanner');
+    const input = $('tokenExp');
+    if (!v || !token) { banner.classList.add('hidden'); input.value = ''; return; }
+    const d = new Date(v);
+    input.value = `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}`;
+    const days = Math.ceil((d - Date.now()) / 86400000);
+    if (days > 7) { banner.classList.add('hidden'); return; }
+    banner.replaceChildren(el('span', null, days <= 0
+      ? '⛔ GitHub 토큰이 만료됐어요. '
+      : `⚠ GitHub 토큰이 ${days}일 뒤(${d.toLocaleDateString('ko-KR')}) 만료돼요. `));
+    const a = el('a', null, '새 토큰 만들기 ↗');
+    a.href = 'https://github.com/settings/personal-access-tokens';
+    a.target = '_blank'; a.rel = 'noopener';
+    banner.append(a);
+    banner.className = days <= 0 ? 'banner err' : 'banner';
+  }
+  $('tokenExp').addEventListener('change', () => {
+    const v = $('tokenExp').value;
+    if (v) { ls.set(KEY.exp, new Date(`${v}T23:59:59`).toISOString()); $('expSrc').textContent = '(직접 입력)'; }
+    else ls.del(KEY.exp);
+    renderExp();
+  });
+
+  // ---------- 푸시 기록 ----------
+  function getHist() {
+    try { return JSON.parse(ls.get(KEY.hist) || '[]'); } catch (e) { return []; }
+  }
+  function setHist(h) { ls.set(KEY.hist, JSON.stringify(h.slice(0, 50))); renderHist(); }
+  function addHist(item) { setHist([item, ...getHist()]); }
+  function markHistUndone(after) {
+    const h = getHist();
+    for (const x of h) if (x.after === after) x.undone = true;
+    setHist(h);
+  }
+  function renderHist() {
+    const list = $('histList');
+    const h = getHist();
+    list.replaceChildren();
+    if (!h.length) { list.append(el('li', 'meta', '아직 기록이 없어요.')); return; }
+    for (const x of h) {
+      const li = el('li', x.undone ? 'undone' : '');
+      const d = new Date(x.at);
+      const top = el('div', 'hist-top');
+      top.append(el('span', 'hist-time', `${d.getMonth() + 1}/${d.getDate()} ${p2(d.getHours())}:${p2(d.getMinutes())}`));
+      top.append(el('span', 'hist-repo', x.full));
+      if (x.undone) top.append(el('span', 'tag', x.mode === 'pr' ? '삭제됨' : '되돌림'));
+      li.append(top);
+      li.append(el('div', 'meta', `${x.mode === 'pr' ? `새 브랜치 ${x.branch} → ${x.base} PR` : `@ ${x.branch}`} · 커밋 ${x.count}개`));
+      const subj = el('ul', 'hist-subj');
+      for (const t of x.subjects.slice(0, 3)) subj.append(el('li', null, t));
+      if (x.subjects.length > 3) subj.append(el('li', 'meta', `외 ${x.subjects.length - 3}개`));
+      li.append(subj);
+      const links = el('div', 'hist-links');
+      const mk = (text, href) => { const a = el('a', null, text); a.href = href; a.target = '_blank'; a.rel = 'noopener'; links.append(a); };
+      if (x.prUrl) mk('PR ↗', x.prUrl);
+      mk(x.count > 1 ? '변경 비교 ↗' : '커밋 ↗', x.count > 1
+        ? `https://github.com/${x.full}/compare/${x.before.slice(0, 12)}...${x.after.slice(0, 12)}`
+        : `https://github.com/${x.full}/commit/${x.after}`);
+      li.append(links);
+      list.append(li);
+    }
+  }
+  $('btnHistory').addEventListener('click', () => {
+    const sec = $('secHistory');
+    sec.classList.toggle('hidden');
+    if (!sec.classList.contains('hidden')) { renderHist(); sec.scrollIntoView({ behavior: 'smooth', block: 'start' }); }
+  });
+  $('btnHistClear').addEventListener('click', () => {
+    if (confirm('푸시 기록을 모두 지울까요? (GitHub에는 영향 없어요)')) setHist([]);
+  });
+
   // ---------- 설치 버튼 / SW ----------
   let installEvt = null;
   window.addEventListener('beforeinstallprompt', (e) => {
@@ -821,6 +946,7 @@
   // ---------- 시작 ----------
   (async () => {
     renderLast();
+    renderExp();
     await receiveShared();
     if (await checkUser()) await loadRepos();
     updatePushBtn();
