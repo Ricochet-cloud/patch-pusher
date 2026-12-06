@@ -26,6 +26,16 @@
   <main>
     <div id="expBanner" class="banner hidden"></div>
 
+    <section id="secQueue" class="card queue hidden">
+      <div class="card-head">
+        <h2><span class="h-icon" data-icon="clock"></span><span id="queueTitle">대기 중인 푸시</span> <button class="q" data-term="queue" aria-label="오프라인 대기열 설명">?</button></h2>
+        <span id="queueState" class="pill"></span>
+      </div>
+      <p id="queueSub" class="hint"></p>
+      <ul id="queueList" class="hist"></ul>
+      <button id="btnQueueRun" class="btn primary wide hidden"><span data-icon="upload"></span>지금 올리기</button>
+    </section>
+
     <section id="secLast" class="card last hidden">
       <div class="last-row">
         <span class="last-icon" data-icon="upload"></span>
@@ -60,6 +70,30 @@
       <label class="field"><span>토큰 만료일 <small id="expSrc"></small></span>
         <input id="tokenExp" type="date">
       </label>
+      <details id="iosGuide" class="guide">
+        <summary><span data-icon="phone"></span>아이폰에서 공유로 보내기 (단축어)</summary>
+        <div class="guide-body">
+          <p>아이폰은 웹앱을 공유 메뉴에 올릴 수 없어서, <b>단축어</b> 앱이 패치를 대신 받아서 넘겨줘요. 한 번만 만들어 두면 돼요.</p>
+          <h4>방법 A — 클립보드로 (추천)</h4>
+          <ol>
+            <li><b>단축어</b> 앱 → 오른쪽 위 <b>+</b> → 이름을 <b>Patch Pusher</b>로 바꿔요.</li>
+            <li>아래 <b>ⓘ</b>(세부 정보) → <b>공유 시트에서 보기</b>를 켜요. 받을 유형은 <b>파일</b>·<b>텍스트</b>면 충분해요.</li>
+            <li>동작 검색에서 <b>텍스트 가져오기</b>(Get Text from Input)를 추가해요. 입력은 <b>단축어 입력</b>.</li>
+            <li><b>클립보드에 복사</b>(Copy to Clipboard)를 추가해요.</li>
+            <li><b>알림 보기</b>(Show Notification)를 추가하고 내용에 "Patch Pusher 열고 붙여넣기"라고 써요.</li>
+          </ol>
+          <p class="guide-use"><b>쓰는 법</b> · 파일 앱에서 패치를 길게 누르기 → 공유 → <b>Patch Pusher</b> → 홈 화면의 Patch Pusher 열기 → <b>클립보드에서 붙여넣기</b> (붙여넣기 허용을 물으면 허용)</p>
+          <h4>방법 B — 링크로 바로 열기</h4>
+          <ol>
+            <li>방법 A의 1~2번은 같아요.</li>
+            <li><b>Base64 인코딩</b>(Base64 Encode)을 추가하고, 옵션의 줄 바꿈을 <b>없음</b>으로 해요.</li>
+            <li><b>텍스트</b>(Text) 동작에 아래 주소를 붙여 넣고, 바로 뒤에 Base64 인코딩 결과(변수)를 넣어요.</li>
+            <li><b>URL 열기</b>(Open URLs)를 추가해요.</li>
+          </ol>
+          <div class="guide-url"><code id="guideUrl"></code><button id="btnCopyUrl" class="btn small"><span data-icon="copy"></span>복사</button></div>
+          <p class="hint">방법 B는 Safari에서 열려요. 홈 화면 앱과 Safari는 저장 공간이 따로라 Safari에서도 토큰을 한 번 넣어야 해요. 패치가 아주 크면 주소가 너무 길어서 안 될 수 있으니 그땐 방법 A를 써요.</p>
+        </div>
+      </details>
     </section>
 
     <section id="secPatch" class="card">
@@ -71,6 +105,10 @@
           <span class="drop-title">.patch 파일 선택</span>
           <small>여러 개를 한 번에 골라도 돼요 · 안드로이드는 파일 앱에서 공유 → Patch Pusher</small>
         </label>
+        <div class="pick-alt">
+          <button id="btnClip" class="btn small"><span data-icon="clipboard"></span>클립보드에서 붙여넣기</button>
+        </div>
+        <p id="iosHint" class="hint hidden">아이폰은 공유 메뉴에 이 앱이 바로 안 떠요. <button id="btnIosGuide" class="linkish">단축어로 보내는 법 보기</button></p>
         <details id="pasteBox">
           <summary>텍스트로 붙여넣기</summary>
           <textarea id="pasteText" rows="6" spellcheck="false" placeholder="git format-patch 내용을 붙여넣어요"></textarea>

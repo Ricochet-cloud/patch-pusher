@@ -470,3 +470,64 @@ body.noscroll { overflow: hidden; }
 .term-rel .chip { padding: 4px 11px; font-size: 12.5px; color: var(--fg); }
 input[type="search"] { -webkit-appearance: none; appearance: none; }
 input[type="search"]::-webkit-search-cancel-button { cursor: pointer; }
+
+/* ===== 대기열 ===== */
+.queue { border-color: color-mix(in srgb, var(--amber) 55%, var(--line)); }
+.queue .card-head h2 { flex-wrap: wrap; }
+.queue .hint { margin: 4px 0 2px; }
+.pill { flex: none; font-size: 11.5px; font-weight: 700; padding: 2px 9px; border-radius: 999px; }
+.pill.on { background: var(--accent-soft); color: var(--accent); }
+.pill.off { background: var(--amber-soft); color: var(--amber); }
+.queue .hist > li:first-child { border-top: 0; }
+.q-top { display: flex; align-items: center; gap: 8px; font-size: 14px; }
+.q-top .hist-time { margin-left: auto; }
+.queue .hist > li.failed .hist-repo { color: var(--red); }
+.q-fail {
+  display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: 6px 0 0 32px;
+  font-size: 12.5px; color: var(--red); background: var(--red-soft); padding: 7px 10px; border-radius: 9px;
+}
+.q-fail .ic { width: 15px; height: 15px; }
+.q-fail span { flex: 1; min-width: 0; word-break: break-word; }
+.q-fail .chip { padding: 3px 10px; font-size: 12px; }
+#btnQueueRun { margin-top: 10px; }
+.result-head.queue .result-icon { background: var(--amber-soft); color: var(--amber); }
+
+/* ===== 클립보드 · 아이폰 안내 ===== */
+.pick-alt { display: flex; justify-content: center; margin-top: 10px; }
+.linkish { font: inherit; color: var(--blue); background: none; border: 0; padding: 0; cursor: pointer; font-weight: 650; text-decoration: underline; text-underline-offset: 2px; }
+#iosHint { text-align: center; margin: 8px 0 0; }
+.guide { margin-top: 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--raised); }
+.guide > summary { display: flex; align-items: center; gap: 8px; padding: 11px 12px; cursor: pointer; font-weight: 650; font-size: 14px; list-style: none; }
+.guide > summary::-webkit-details-marker { display: none; }
+.guide > summary .ic { color: var(--muted); }
+.guide-body { padding: 0 14px 12px; font-size: 13.5px; line-height: 1.65; word-break: keep-all; overflow-wrap: anywhere; }
+.guide-body h4 { margin: 14px 0 4px; font-size: 14px; }
+.guide-body ol { margin: 4px 0; padding-left: 20px; }
+.guide-body li + li { margin-top: 3px; }
+.guide-use { background: var(--blue-soft); padding: 9px 11px; border-radius: 9px; }
+.guide-url { display: flex; gap: 8px; align-items: center; margin: 8px 0; }
+.guide-url code { flex: 1; min-width: 0; font: 12px var(--mono); background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; word-break: break-all; }
+
+/* ===== 충돌 도움말 ===== */
+.conflict { margin-top: 14px; border: 1px solid color-mix(in srgb, var(--red) 40%, var(--line)); border-radius: 12px; padding: 12px; }
+.cf-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.cf-head .ic { color: var(--muted); }
+.cf-file { font: 700 13px var(--mono); word-break: break-all; }
+.cf-head code { font: 11.5px var(--mono); color: var(--muted); background: var(--hunk-bg); padding: 1px 6px; border-radius: 5px; }
+.cf-note { font-size: 13px; color: var(--muted); margin: 8px 0 10px; line-height: 1.55; }
+.cf-grid { display: grid; grid-template-columns: 1fr; gap: 10px; }
+@media (min-width: 560px) { .cf-grid { grid-template-columns: 1fr 1fr; } }
+.cf-col { min-width: 0; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+.cf-title { font-size: 12px; font-weight: 700; padding: 6px 10px; border-bottom: 1px solid var(--line); }
+.cf-col.ours .cf-title { background: var(--blue-soft); color: var(--blue); }
+.cf-col.theirs .cf-title { background: var(--amber-soft); color: var(--amber); }
+.cf-pre { margin: 0; padding: 4px 0; overflow-x: auto; background: var(--code-bg); font: 11.5px/1.55 var(--mono); }
+.cf-line { display: block; white-space: pre; min-width: max-content; padding-right: 10px; }
+.cf-line i { display: inline-block; width: 36px; padding-right: 8px; text-align: right; color: var(--faint); font-style: normal; user-select: none; }
+.cf-line.diff { background: var(--amber-soft); }
+.cf-line.diff i { color: var(--amber); font-weight: 700; }
+.cf-line.dim { opacity: .5; }
+.cf-want { margin-top: 10px; font-size: 13px; }
+.cf-want summary { cursor: pointer; color: var(--muted); padding: 2px 0; }
+.cf-want .diff { border: 1px solid var(--line); border-radius: 8px; margin-top: 6px; }
+.cf-tips { margin: 10px 0 0; padding-left: 18px; font-size: 13px; color: var(--muted); line-height: 1.55; }

@@ -58,6 +58,9 @@
     search: '<circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/>',
     bulb: '<path d="M9 18h6M10 21h4"/><path d="M12 3a6 6 0 0 0-4 10.5c.7.7 1 1.5 1 2.5h6c0-1 .3-1.8 1-2.5A6 6 0 0 0 12 3z"/>',
     phone: '<rect x="7" y="2" width="10" height="20" rx="2"/><path d="M11 18h2"/>',
+    copy: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h8"/>',
+    clipboard: '<rect x="6" y="4" width="12" height="17" rx="2"/><path d="M9 4V3h6v1M9 11h6M9 15h4"/>',
+    wifiOff: '<path d="M2 8.5a15 15 0 0 1 4-2.4M10 5.1A15 15 0 0 1 22 8.5M5 12.5a10 10 0 0 1 5.5-2.4M15.5 10.6a10 10 0 0 1 3.5 1.9M8.5 16a5 5 0 0 1 7 0M12 20h.01M3 3l18 18"/>',
   };
   function icon(name) {
     const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -111,6 +114,7 @@
   let token = ls.get(KEY.token) || '';
   let patches = null;
   let patchSource = '';
+  let patchBytes = null;
   let busy = false;
   let repoList = [];
   let targetOpen = false;
@@ -124,9 +128,16 @@
       'X-GitHub-Api-Version': '2022-11-28',
     };
     if (body) headers['Content-Type'] = 'application/json';
-    const res = await fetch('https://api.github.com' + path, {
-      method, headers, cache: 'no-store', body: body ? JSON.stringify(body) : undefined,
-    });
+    let res;
+    try {
+      res = await fetch('https://api.github.com' + path, {
+        method, headers, cache: 'no-store', body: body ? JSON.stringify(body) : undefined,
+      });
+    } catch (e) {
+      const err = new Error('인터넷 연결이 끊겼어요');
+      err.offline = true;
+      throw err;
+    }
     lastHeaders = res.headers;
     if (!res.ok) {
       let msg = '';
@@ -178,6 +189,7 @@
       renderExp();
       return true;
     } catch (e) {
+      if (e.offline) { $('userInfo').textContent = '오프라인이에요 — 연결되면 다시 확인해요'; return true; }
       $('userInfo').textContent = e.message;
       togglePanel('secSettings', true);
       return false;
@@ -229,8 +241,18 @@
     sel.replaceChildren(placeholder('불러오는 중…'));
     renderTarget();
     try {
-      const repos = (await fetchAll('/user/repos?sort=pushed'))
-        .filter((r) => !r.permissions || r.permissions.push);
+      let repos;
+      try {
+        repos = (await fetchAll('/user/repos?sort=pushed'))
+          .filter((r) => !r.permissions || r.permissions.push)
+          .map((r) => ({ full_name: r.full_name, default_branch: r.default_branch }));
+        ls.set('pp.repoCache', JSON.stringify(repos));
+      } catch (e) {
+        const cached = JSON.parse(ls.get('pp.repoCache') || 'null');
+        if (!e.offline || !cached) throw e;
+        repos = cached;
+        toast('오프라인이라 저장해 둔 레포 목록을 써요', 'info');
+      }
       repoList = repos;
       sel.replaceChildren();
       for (const r of repos) {
@@ -260,7 +282,15 @@
     renderTarget();
     try {
       const def = opt.dataset.def;
-      const names = (await fetchAll(`/repos/${full}/branches`)).map((b) => b.name);
+      let names;
+      try {
+        names = (await fetchAll(`/repos/${full}/branches`)).map((b) => b.name);
+        ls.set('pp.branchCache:' + full, JSON.stringify(names));
+      } catch (e) {
+        const cached = JSON.parse(ls.get('pp.branchCache:' + full) || 'null');
+        if (!e.offline) throw e;
+        names = cached || [def];
+      }
       names.sort((a, b) => (a === def ? -1 : b === def ? 1 : a.localeCompare(b)));
       sel.replaceChildren();
       for (const n of names) {
@@ -473,6 +503,7 @@
     hideResult();
     try {
       patches = PatchLib.parsePatchText(text);
+      patchBytes = text;
       patchSource = parts.length === 1 ? parts[0].name : `${parts[0].name} 외 ${parts.length - 1}개`;
       targetOpen = false;
     } catch (e) {
@@ -487,6 +518,7 @@
 
   function clearPatch() {
     patches = null;
+    patchBytes = null;
     patchSource = '';
     showPatchError('');
     renderPicked();
@@ -663,6 +695,52 @@
     if (bin) sum.append(el('div', 'warn', '⚠ 바이너리 내용이 빠진 파일이 있어요 (git diff --binary로 다시 만들어 주세요)'));
   }
 
+  // ---------- 클립보드 · 아이폰 단축어 링크 ----------
+  const looksLikePatch = (t) => /^diff --git |^From [0-9a-f]{40} |^--- \S|^Subject: /m.test(t);
+  $('btnClip').addEventListener('click', async () => {
+    try {
+      const t = await navigator.clipboard.readText();
+      if (!t || !t.trim()) { toast('클립보드가 비어 있어요', 'info'); return; }
+      if (!looksLikePatch(t)) { toast('클립보드 내용이 패치가 아닌 것 같아요', 'err'); return; }
+      loadParts([{ name: '클립보드에서 붙여넣은 패치', bytes: new TextEncoder().encode(t) }]);
+    } catch (e) {
+      $('pasteBox').open = true;
+      $('pasteText').focus();
+      toast('클립보드를 바로 읽을 수 없어요 — 아래 칸을 길게 눌러 붙여넣어 주세요', 'info', 5000);
+    }
+  });
+
+  function receiveHash() {
+    const h = location.hash;
+    if (!h.startsWith('#patch=')) return;
+    history.replaceState(null, '', location.pathname + location.search);
+    try {
+      let b = decodeURIComponent(h.slice(7)).replace(/\s+/g, '').replace(/-/g, '+').replace(/_/g, '/');
+      while (b.length % 4) b += '=';
+      const bytes = PatchLib.b64ToBytes(b);
+      if (!bytes.length) throw new Error('비어 있음');
+      loadParts([{ name: '단축어로 받은 패치', bytes }]);
+    } catch (e) {
+      showPatchError('링크에 담긴 패치를 읽지 못했어요. 단축어의 Base64 인코딩 줄 바꿈 옵션이 "없음"인지 확인해 주세요.');
+    }
+  }
+
+  window.addEventListener('hashchange', receiveHash); // 이미 열린 탭에 단축어 링크가 또 들어온 경우
+
+  const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  if (isIOS) $('iosHint').classList.remove('hidden');
+  const shareUrl = location.origin + location.pathname + '#patch=';
+  $('guideUrl').textContent = shareUrl;
+  $('btnCopyUrl').addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText(shareUrl); toast('주소를 복사했어요', 'ok'); }
+    catch (e) { toast('복사하지 못했어요. 길게 눌러서 복사해 주세요', 'err'); }
+  });
+  $('btnIosGuide').addEventListener('click', () => {
+    togglePanel('secSettings', true);
+    $('iosGuide').open = true;
+    setTimeout(() => $('iosGuide').scrollIntoView({ behavior: 'smooth', block: 'start' }), 50);
+  });
+
   // ---------- 하단 고정 바 ----------
   function stats() {
     let adds = 0, dels = 0, files = 0;
@@ -681,7 +759,7 @@
     else if (hasBin) reason = '바이너리 내용이 빠진 패치예요';
     const ok = !busy && !reason;
     $('btnPush').disabled = !ok;
-    $('btnPushLabel').textContent = busy ? '올리는 중…' : pr ? 'PR 만들기' : '푸시';
+    $('btnPushLabel').textContent = busy ? '올리는 중…' : !navigator.onLine ? '대기열에 넣기' : pr ? 'PR 만들기' : '푸시';
     $('btnPush').classList.toggle('busy', busy);
     if (reason) {
       $('barTitle').textContent = reason;
@@ -689,7 +767,7 @@
     } else {
       const s = stats();
       $('barTitle').textContent = pr ? `${full.split('/')[1]} ← ${$('newBranch').value}` : `${full.split('/')[1]} @ ${branch}`;
-      $('barSub').textContent = `커밋 ${patches.length}개 · +${s.adds} −${s.dels}`;
+      $('barSub').textContent = (navigator.onLine ? '' : '오프라인 · ') + `커밋 ${patches.length}개 · +${s.adds} −${s.dels}`;
     }
   }
 
@@ -730,7 +808,7 @@
   function resultHead(kind, title, sub) {
     const box = el('div', `result-head ${kind}`);
     const ic = el('span', 'result-icon');
-    ic.append(icon(kind === 'ok' ? 'check' : kind === 'undo' ? 'undo' : 'alert'));
+    ic.append(icon(kind === 'ok' ? 'check' : kind === 'undo' ? 'undo' : kind === 'queue' ? 'clock' : 'alert'));
     const txt = el('div', 'result-text');
     txt.append(el('div', 'result-title', title));
     if (sub) txt.append(el('div', 'result-sub', sub));
@@ -746,6 +824,7 @@
   }
 
   // ---------- 푸시 ----------
+  // 버튼 → 확인 시트 → (온라인) 바로 실행 / (오프라인) 대기열
   async function push() {
     if (busy || !patches) return;
     const full = $('repoSel').value;
@@ -762,22 +841,57 @@
       const bad = branchNameError(newBranch);
       if (bad) { targetOpen = true; renderTarget(); $('newBranch').focus(); toast(bad, 'err'); return; }
     }
+    const job = {
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, at: Date.now(),
+      full, branch, prMode, newBranch, plainMsg, source: patchSource,
+      bytes: bytesToB64(patchBytes), messages: patches.map((p) => (p.plain ? null : p.message)),
+      subjects: patches.map((p) => (p.plain ? plainMsg : p.subject)), status: 'waiting',
+    };
 
+    const offline = !navigator.onLine;
     const s = stats();
     const list = el('ol', 'sheet-commits');
-    for (const p of patches) list.append(el('li', null, p.plain ? plainMsg : p.subject));
+    for (const t of job.subjects) list.append(el('li', null, t));
     const ok = await sheetConfirm({
-      title: prMode ? 'PR을 만들까요?' : `${branch}에 푸시할까요?`,
+      title: offline ? '인터넷이 끊겨 있어요' : prMode ? 'PR을 만들까요?' : `${branch}에 푸시할까요?`,
       body: [
         kv('레포', full),
         prMode ? kv('브랜치', `${branch} ← 새 브랜치 ${newBranch}`) : kv('브랜치', branch),
         kv('변경', `커밋 ${patches.length}개 · 파일 ${s.files}개 · +${s.adds} −${s.dels}`),
         list,
-        el('p', 'sheet-note', prMode ? `기준 브랜치(${branch})는 그대로 두고, 새 브랜치에 올려서 PR을 열어요.` : '패치가 하나라도 안 맞으면 아무것도 바뀌지 않아요.'),
+        el('p', 'sheet-note', offline
+          ? '대기열에 넣어 두면 인터넷이 다시 연결되는 순간 자동으로 올려요. (앱이 열려 있을 때, 아니면 다음에 열 때)'
+          : prMode ? `기준 브랜치(${branch})는 그대로 두고, 새 브랜치에 올려서 PR을 열어요.` : '패치가 하나라도 안 맞으면 아무것도 바뀌지 않아요.'),
       ],
-      ok: prMode ? 'PR 만들기' : '푸시',
+      ok: offline ? '대기열에 넣기' : prMode ? 'PR 만들기' : '푸시',
     });
     if (!ok) return;
+    if (offline) { enqueue(job); return; }
+    await runPush(job, false);
+  }
+
+  function clearLoadedPatch() {
+    patches = null;
+    patchBytes = null;
+    patchSource = '';
+    renderPicked();
+    renderPreview();
+    recommendRepo();
+  }
+
+  // job 실행: 'ok' | 'offline' | 'failed'
+  async function runPush(job, fromQueue) {
+    const { full, branch, prMode, newBranch, plainMsg } = job;
+    let jobPatches;
+    try {
+      jobPatches = PatchLib.parsePatchText(PatchLib.b64ToBytes(job.bytes));
+      jobPatches.forEach((p, i) => {
+        if (!p.plain && job.messages[i]) { p.message = job.messages[i]; p.subject = job.messages[i].split('\n')[0].trim() || p.subject; }
+      });
+    } catch (e) {
+      toast('저장된 패치를 읽지 못했어요: ' + e.message, 'err');
+      return 'failed';
+    }
 
     busy = true;
     updateBar();
@@ -785,8 +899,9 @@
     showPatchError('');
     const labels = ['확인', '적용', '커밋', prMode ? 'PR' : '푸시'];
     progStart(labels);
+    if (fromQueue) progDetail('대기열에서 꺼내 올리는 중…');
     try {
-      progStep(0, '브랜치와 파일 목록 확인 중…');
+      progStep(0, fromQueue ? `대기열: ${full} 확인 중…` : '브랜치와 파일 목록 확인 중…');
       const ref = await gh(`/repos/${full}/git/ref/heads/${encPath(branch)}`);
       const baseSha = ref.object.sha;
       if (prMode) {
@@ -823,7 +938,7 @@
       };
 
       progStep(1, '패치가 깔끔하게 들어가는지 확인 중…');
-      const results = await PatchLib.buildSeries(patches, repo, { message: plainMsg });
+      const results = await PatchLib.buildSeries(jobPatches, repo, { message: plainMsg });
 
       progStep(2, '커밋 만드는 중…');
       let parent = baseSha, parentTree = baseCommit.tree.sha;
@@ -895,7 +1010,7 @@
       addHist({ ...record, subjects: made.map((m) => m.subject) });
 
       const body = [resultHead('ok',
-        prMode ? (prUrl ? `PR #${prNumber}을 만들었어요` : `새 브랜치에 올렸어요`) : '푸시 완료',
+        (fromQueue ? '대기열 → ' : '') + (prMode ? (prUrl ? `PR #${prNumber}을 만들었어요` : '새 브랜치에 올렸어요') : '푸시 완료'),
         prMode ? `${full} · ${newBranch} → ${branch}` : `${full} @ ${branch}`)];
       if (prUrl) {
         const a = link('btn primary wide', '', prUrl);
@@ -924,26 +1039,217 @@
       body.push(actions);
       $('resultBody').replaceChildren(...body);
 
-      patches = null;
-      patchSource = '';
-      renderPicked();
-      renderPreview();
-      recommendRepo();
-      if (prMode) $('newBranch').value = autoBranchName();
+      if (!fromQueue) clearLoadedPatch();
+      if (prMode && !fromQueue) $('newBranch').value = autoBranchName();
       renderTarget();
-      toast(prMode ? 'PR을 만들었어요' : '푸시 완료!', 'ok');
+      toast((fromQueue ? '대기열 → ' : '') + (prMode ? 'PR을 만들었어요' : '푸시 완료!'), 'ok');
       watchDeploy(full, parent);
+      return 'ok';
     } catch (e) {
       progFinish(true);
+      if (e.offline) {
+        if (!fromQueue) {
+          enqueue(job, true);
+          $('resultBody').replaceChildren(resultHead('queue', '연결이 끊겨서 대기열에 넣었어요', '인터넷이 다시 연결되면 자동으로 올려요. 브랜치는 아직 그대로예요.'));
+        } else {
+          $('resultBody').replaceChildren(resultHead('queue', '아직 연결이 불안정해요', '대기열에 그대로 있어요. 연결되면 다시 시도해요.'));
+        }
+        return 'offline';
+      }
       vibrate(150);
-      const nb = [resultHead('err', '푸시하지 못했어요', prMode ? '기존 브랜치는 그대로예요.' : '브랜치는 그대로예요 (아무것도 바뀌지 않았어요).')];
-      nb.push(el('div', 'notice err-text', e.message));
+      const nb = [resultHead('err', (fromQueue ? '대기열 → ' : '') + '푸시하지 못했어요', prMode ? '기존 브랜치는 그대로예요.' : '브랜치는 그대로예요 (아무것도 바뀌지 않았어요).')];
+      if (e.conflict) nb.push(conflictView(e.conflict, job));
+      else nb.push(el('div', 'notice err-text', e.message));
       $('resultBody').replaceChildren(...nb);
+      job.error = e.message;
+      return 'failed';
     } finally {
       busy = false;
       updateBar();
     }
   }
+
+  // ---------- 충돌 도움말 ----------
+  function conflictView(c, job) {
+    const box = el('div', 'conflict');
+    const head = el('div', 'cf-head');
+    head.append(icon('file'), el('span', 'cf-file', c.file), el('code', null, c.header));
+    box.append(head);
+
+    const found = c.similarity >= 0.34;
+    const diffIdx = new Set();
+    c.expected.forEach((line, k) => { if (c.actual[k] !== line) diffIdx.add(k); });
+    box.append(el('p', 'cf-note', found
+      ? `패치는 ${c.expectedStart}번째 줄 근처가 왼쪽처럼 생겼다고 알고 있는데, 지금 레포의 비슷한 자리(${c.actualStart}번째 줄)는 오른쪽처럼 바뀌어 있어요. 다른 줄은 노랗게 표시했어요.`
+      : '레포에서 비슷한 부분을 찾지 못했어요. 그 사이 파일이 크게 바뀌었거나, 다른 브랜치·레포일 수 있어요.'));
+
+    const col = (title, startNo, lines, side) => {
+      const wrap = el('div', `cf-col ${side}`);
+      wrap.append(el('div', 'cf-title', title));
+      const pre = el('pre', 'cf-pre');
+      const add = (no, text, cls) => {
+        const row = el('span', `cf-line ${cls || ''}`);
+        row.append(el('i', null, no == null ? '' : String(no)), document.createTextNode(text === '' ? ' ' : text));
+        pre.append(row);
+      };
+      if (side === 'theirs') c.before.forEach((t, k) => add(startNo - c.before.length + k, t, 'dim'));
+      lines.forEach((t, k) => add(startNo + k, t, diffIdx.has(k) ? 'diff' : ''));
+      if (side === 'theirs') c.after.forEach((t, k) => add(startNo + lines.length + k, t, 'dim'));
+      wrap.append(pre);
+      return wrap;
+    };
+    const grid = el('div', 'cf-grid');
+    grid.append(col('패치가 기대한 내용', c.expectedStart, c.expected, 'ours'));
+    if (found) grid.append(col('지금 레포 내용', c.actualStart, c.actual, 'theirs'));
+    box.append(grid);
+
+    const want = el('details', 'cf-want');
+    want.append(el('summary', null, '패치가 바꾸려던 내용 보기'));
+    const pre = el('pre', 'diff');
+    for (const l of c.hunk) pre.append(el('span', l.t === '+' ? 'add' : l.t === '-' ? 'del' : 'ctx', l.t + l.s + '\n'));
+    want.append(pre);
+    box.append(want);
+
+    const tips = el('ul', 'cf-tips');
+    tips.append(
+      el('li', null, '레포 최신 상태를 기준으로 패치를 다시 만들어 달라고 하면 가장 확실해요.'),
+      el('li', null, '패치를 만들 때 쓴 브랜치가 따로 있었다면 그 브랜치를 골라서 다시 시도해 보세요.'),
+    );
+    box.append(tips);
+
+    const copy = el('button', 'btn small');
+    copy.append(icon('copy'), el('span', null, '충돌 보고서 복사'));
+    copy.addEventListener('click', async () => {
+      const lines = [
+        'Patch Pusher 충돌 보고',
+        `레포: ${job.full} @ ${job.branch}`,
+        `파일: ${c.file}`,
+        `hunk: ${c.header}`,
+        '',
+        `[패치가 기대한 내용 — ${c.expectedStart}번째 줄부터]`,
+        ...c.expected,
+        '',
+        found ? `[지금 레포 내용 — ${c.actualStart}번째 줄부터]` : '[지금 레포에서 비슷한 부분을 찾지 못함]',
+        ...(found ? [...c.before.map((t) => '  ' + t), ...c.actual, ...c.after.map((t) => '  ' + t)] : []),
+        '',
+        '레포 최신 상태에 맞게 패치를 다시 만들어 주세요.',
+      ];
+      try {
+        await navigator.clipboard.writeText(lines.join('\n'));
+        toast('복사했어요 — Claude에게 붙여넣으면 맞는 패치를 다시 만들어 줄 수 있어요', 'ok', 5000);
+      } catch (err) {
+        toast('복사하지 못했어요. 화면을 캡처해서 보내 주세요', 'err');
+      }
+    });
+    const act = el('div', 'result-actions');
+    act.append(copy);
+    box.append(act);
+    return box;
+  }
+
+  // ---------- 오프라인 대기열 ----------
+  const QKEY = 'pp.queue';
+  function getQueue() {
+    try { return JSON.parse(ls.get(QKEY) || '[]'); } catch (e) { return []; }
+  }
+  function setQueue(q) {
+    try { localStorage.setItem(QKEY, JSON.stringify(q)); }
+    catch (e) { toast('대기열을 저장할 공간이 부족해요 (패치가 너무 커요)', 'err'); return false; }
+    renderQueue();
+    return true;
+  }
+  function enqueue(job, silentResult) {
+    const q = getQueue();
+    q.push({ ...job, status: 'waiting', error: null });
+    if (!setQueue(q)) return;
+    clearLoadedPatch();
+    updateBar();
+    vibrate(30);
+    toast('대기열에 넣었어요 — 연결되면 자동으로 올려요', 'ok', 4000);
+    if (!silentResult) {
+      hideResult();
+      $('secQueue').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  }
+  function renderQueue() {
+    const q = getQueue();
+    const sec = $('secQueue');
+    sec.classList.toggle('hidden', !q.length);
+    if (!q.length) return;
+    const online = navigator.onLine;
+    $('queueTitle').textContent = `대기 중인 푸시 ${q.length}개`;
+    $('queueState').textContent = online ? '온라인' : '오프라인';
+    $('queueState').className = `pill ${online ? 'on' : 'off'}`;
+    $('queueSub').textContent = online
+      ? (q.some((j) => j.status === 'waiting') ? '연결돼 있어요. 곧 올리거나, 아래 버튼으로 바로 올릴 수 있어요.' : '실패한 항목만 남았어요. 확인 후 다시 시도하거나 지워 주세요.')
+      : '인터넷이 연결되면 자동으로 올려요. (앱이 열려 있을 때, 아니면 다음에 열 때)';
+    $('btnQueueRun').classList.toggle('hidden', !online || !q.length);
+    const list = $('queueList');
+    list.replaceChildren();
+    for (const j of q) {
+      const li = el('li', j.status === 'failed' ? 'failed' : '');
+      const top = el('div', 'q-top');
+      const ic = el('span', `hist-ic ${j.prMode ? 'pr' : 'direct'}`);
+      ic.append(icon(j.prMode ? 'pr' : 'upload'));
+      const d = new Date(j.at);
+      top.append(ic, el('span', 'hist-repo', j.full), el('span', 'hist-time', `${d.getMonth() + 1}/${d.getDate()} ${p2(d.getHours())}:${p2(d.getMinutes())}`));
+      const del = el('button', 'icon-btn small');
+      del.setAttribute('aria-label', '대기열에서 빼기');
+      del.append(icon('x'));
+      del.addEventListener('click', async () => {
+        const ok = await sheetConfirm({ title: '대기열에서 뺄까요?', body: [kv('레포', j.full), el('p', 'sheet-note', '이 푸시는 올라가지 않아요. 패치 파일은 원래 있던 곳에 그대로 있어요.')], ok: '빼기', danger: true });
+        if (ok) { setQueue(getQueue().filter((x) => x.id !== j.id)); toast('대기열에서 뺐어요', 'ok'); }
+      });
+      top.append(del);
+      li.append(top);
+      li.append(el('div', 'meta', `${j.prMode ? `${j.branch} ← ${j.newBranch} (PR)` : `@ ${j.branch}`} · 커밋 ${j.subjects.length}개 · ${j.source || ''}`));
+      const subj = el('ul', 'hist-subj');
+      for (const t of j.subjects.slice(0, 2)) subj.append(el('li', null, t));
+      if (j.subjects.length > 2) subj.append(el('li', 'meta', `외 ${j.subjects.length - 2}개`));
+      li.append(subj);
+      if (j.status === 'failed') {
+        const f = el('div', 'q-fail');
+        f.append(icon('alert'), el('span', null, j.error || '실패'));
+        const retry = el('button', 'chip', '다시 시도');
+        retry.addEventListener('click', () => {
+          setQueue(getQueue().map((x) => (x.id === j.id ? { ...x, status: 'waiting', error: null } : x)));
+          processQueue();
+        });
+        f.append(retry);
+        li.append(f);
+      }
+      list.append(li);
+    }
+  }
+  let queueRunning = false;
+  async function processQueue() {
+    if (queueRunning || busy || !token || !navigator.onLine) return;
+    queueRunning = true;
+    try {
+      for (;;) {
+        const job = getQueue().find((j) => j.status === 'waiting');
+        if (!job) break;
+        const r = await runPush(job, true);
+        if (r === 'ok') setQueue(getQueue().filter((x) => x.id !== job.id));
+        else if (r === 'offline') break;
+        else setQueue(getQueue().map((x) => (x.id === job.id ? { ...x, status: 'failed', error: job.error || '실패' } : x)));
+      }
+    } finally {
+      queueRunning = false;
+      renderQueue();
+    }
+  }
+  $('btnQueueRun').addEventListener('click', () => processQueue());
+  window.addEventListener('online', () => {
+    renderQueue();
+    if (getQueue().some((j) => j.status === 'waiting')) {
+      toast('다시 연결됐어요 — 대기열을 올릴게요', 'info');
+      setTimeout(processQueue, 800);
+    }
+  });
+  window.addEventListener('offline', () => { renderQueue(); updateBar(); });
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') processQueue(); });
+
   $('btnPush').addEventListener('click', push);
 
   // ---------- 최근 푸시 / 되돌리기 ----------
@@ -1352,9 +1658,12 @@
   (async () => {
     renderLast();
     renderExp();
+    renderQueue();
     await receiveShared();
+    receiveHash();
     if (await checkUser()) await loadRepos();
     renderTarget();
     updateBar();
+    processQueue();
   })();
 })();

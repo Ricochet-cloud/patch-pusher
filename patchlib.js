@@ -417,6 +417,22 @@
     }
   }
 
+  // 안 맞는 hunk와 가장 비슷한 위치 찾기 (충돌 도움말용)
+  function closestRegion(lines, old, expected) {
+    const n = lines.length, m = old.length;
+    if (!m || !n) return { pos: Math.min(Math.max(expected, 0), n), score: 0 };
+    const maxPos = Math.max(0, n - m);
+    let lo = 0, hi = maxPos;
+    if ((maxPos + 1) * m > 4e6) { lo = Math.max(0, expected - 800); hi = Math.min(maxPos, expected + 800); }
+    let best = Math.min(Math.max(expected, lo), hi), bestScore = -1;
+    for (let p = lo; p <= hi; p++) {
+      let sc = 0;
+      for (let k = 0; k < m && p + k < n; k++) if (lines[p + k] === old[k]) sc++;
+      if (sc > bestScore || (sc === bestScore && Math.abs(p - expected) < Math.abs(best - expected))) { best = p; bestScore = sc; }
+    }
+    return { pos: best, score: Math.max(0, bestScore) };
+  }
+
   function applyHunks(text, hunks, label) {
     let lines, eol;
     if (text === '') { lines = []; eol = true; }
@@ -433,7 +449,25 @@
       if (old.length === 0) pos = Math.min(Math.max(base + delta, minPos), lines.length);
       else pos = findMatch(lines, old, base + delta, minPos);
       if (pos < 0) {
-        throw new PatchError(`${label || '파일'}: 이 부분이 현재 내용과 안 맞아요 → ${h.header}\n(브랜치가 패치 만들 때와 달라졌을 수 있어요)`);
+        const err = new PatchError(`${label || '파일'}: 이 부분이 현재 내용과 안 맞아요 → ${u8(h.header)}\n(브랜치가 패치 만들 때와 달라졌을 수 있어요)`);
+        const near = closestRegion(lines, old, base + delta);
+        const ctx = 2;
+        const from = Math.max(0, near.pos - ctx);
+        const to = Math.min(lines.length, near.pos + old.length + ctx);
+        err.conflict = {
+          file: label || '',
+          header: u8(h.header),
+          expectedStart: base + 1,
+          expected: old.map(u8),
+          incoming: nw.map(u8),
+          hunk: h.lines.map((l) => ({ t: l.t, s: u8(l.s) })),
+          actualStart: near.pos + 1,
+          actual: lines.slice(near.pos, near.pos + old.length).map(u8),
+          before: lines.slice(from, near.pos).map(u8),
+          after: lines.slice(near.pos + old.length, to).map(u8),
+          similarity: old.length ? near.score / old.length : 0,
+        };
+        throw err;
       }
       lines.splice(pos, old.length, ...nw);
       delta = (pos - base) + nw.length - old.length;
