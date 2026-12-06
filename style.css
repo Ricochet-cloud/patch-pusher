@@ -161,3 +161,18 @@ details#pasteBox summary { cursor: pointer; color: var(--muted); font-size: 13px
   display: inline-block; margin-top: 6px; padding: 8px 14px; border-radius: 8px;
   background: var(--accent); color: var(--accent-fg); font-weight: 700; text-decoration: none;
 }
+
+/* --- PR 모드 --- */
+.toggle { display: flex; align-items: center; gap: 10px; margin-top: 12px; font-size: 14px; cursor: pointer; }
+.toggle input { width: 20px; height: 20px; accent-color: var(--accent); flex: none; }
+.row > input { flex: 1; min-width: 0; }
+.pr-link { color: var(--blue); font-weight: 700; text-decoration: none; }
+.log .warn { color: var(--amber); }
+.log .warn a { color: var(--blue); }
+
+/* --- 커밋 메시지 수정 --- */
+.patch-head strong { flex: 1; min-width: 0; }
+.patch-head .edit-btn { align-self: flex-start; }
+.patch-head strong.edited::after { content: ' · 수정됨'; color: var(--amber); font-size: 12px; font-weight: 600; }
+.msg-editor { margin: 8px 0 4px; font-size: 13px; }
+.patch > .chip { margin-bottom: 6px; padding: 3px 10px; font-size: 12px; }

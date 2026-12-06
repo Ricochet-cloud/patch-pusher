@@ -169,6 +169,31 @@
     if (lastRec) showRecommendation(lastRec);
   });
 
+  // ---------- 새 브랜치 + PR 모드 ----------
+  const pad = (n) => String(n).padStart(2, '0');
+  function autoBranchName() {
+    const d = new Date();
+    return `patch/${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
+  }
+  function branchNameError(n) {
+    if (!n) return '새 브랜치 이름을 입력해 주세요.';
+    if (/[\s~^:?*[\\]|\.\.|@\{|\/\/|^[\/.-]|[\/.]$|\.lock$|\/\./.test(n)) return `브랜치 이름에 쓸 수 없는 형식이에요: ${n}`;
+    if (n === $('branchSel').value) return '기준 브랜치와 다른 이름을 써 주세요.';
+    return null;
+  }
+  function applyPrMode() {
+    const on = $('prMode').checked;
+    $('prFields').classList.toggle('hidden', !on);
+    $('branchLabel').textContent = on ? '기준 브랜치 (PR 대상)' : '브랜치';
+    if (on && !$('newBranch').value) $('newBranch').value = autoBranchName();
+    ls.set('pp.prMode', on ? '1' : '0');
+    updatePushBtn();
+  }
+  $('prMode').checked = ls.get('pp.prMode') === '1';
+  $('prMode').addEventListener('change', applyPrMode);
+  $('btnNewName').addEventListener('click', (e) => { e.preventDefault(); $('newBranch').value = autoBranchName(); });
+  applyPrMode();
+
   // ---------- 레포 자동 추천 ----------
   // 패치가 "이미 있어야 하는 파일"(수정·삭제·이름변경 대상)이 실제로 있는 레포를 찾음
   const treeCache = new Map();
@@ -373,8 +398,38 @@
       const card = el('div', 'patch');
       const head = el('div', 'patch-head');
       head.append(el('span', 'num', String(idx + 1)));
-      head.append(el('strong', null, p.plain ? '(일반 diff — 메시지 직접 입력)' : p.subject));
+      const title = el('strong', null, p.plain ? '(일반 diff — 메시지 직접 입력)' : p.subject);
+      head.append(title);
       card.append(head);
+      if (!p.plain) {
+        const editBtn = el('button', 'icon-btn small edit-btn', '✏');
+        editBtn.setAttribute('aria-label', '커밋 메시지 수정');
+        head.append(editBtn);
+        const editor = el('textarea', 'msg-editor hidden');
+        editor.rows = Math.min(10, Math.max(3, p.message.split('\n').length + 1));
+        editor.spellcheck = false;
+        editor.value = p.message.replace(/\n+$/, '');
+        if (p.original === undefined) p.original = p.message;
+        const reset = el('button', 'chip hidden', '원래대로');
+        const sync = () => {
+          const v = editor.value.replace(/\s+$/, '');
+          const subject = v.split('\n')[0].trim();
+          p.message = (v || '(제목 없음)') + '\n';
+          p.subject = subject || '(제목 없음)';
+          title.textContent = p.subject;
+          const changed = p.message !== p.original;
+          title.classList.toggle('edited', changed);
+          reset.classList.toggle('hidden', !changed);
+        };
+        editor.addEventListener('input', sync);
+        editBtn.addEventListener('click', () => {
+          editor.classList.toggle('hidden');
+          if (!editor.classList.contains('hidden')) editor.focus();
+        });
+        reset.addEventListener('click', () => { editor.value = p.original.replace(/\n+$/, ''); sync(); });
+        card.append(editor, reset);
+        sync();
+      }
       if (p.author) {
         const when = p.author.date ? new Date(p.author.date).toLocaleString('ko-KR', { dateStyle: 'medium', timeStyle: 'short' }) : '';
         card.append(el('div', 'meta', `${p.author.name} · ${when}`));
@@ -415,7 +470,8 @@
     const ok = !busy && patches && token && $('repoSel').value && $('branchSel').value &&
       !patches.some((p) => p.files.some((f) => f.binary));
     $('btnPush').disabled = !ok;
-    $('btnPush').textContent = busy ? '푸시하는 중…' : patches ? `푸시하기 (커밋 ${patches.length}개)` : '푸시하기';
+    const verb = $('prMode').checked ? 'PR로 올리기' : '푸시하기';
+    $('btnPush').textContent = busy ? '올리는 중…' : patches ? `${verb} (커밋 ${patches.length}개)` : verb;
   }
 
   // ---------- 로그 ----------
@@ -438,7 +494,16 @@
       showPatchError('일반 diff는 커밋 메시지를 입력해야 해요.');
       return;
     }
-    if (!confirm(`${full}\n${branch} 브랜치에 커밋 ${patches.length}개를 푸시할까요?`)) return;
+    const prMode = $('prMode').checked;
+    const newBranch = $('newBranch').value.trim();
+    if (prMode) {
+      const bad = branchNameError(newBranch);
+      if (bad) { $('newBranch').focus(); showPatchError(bad); return; }
+    }
+    const question = prMode
+      ? `${full}\n${branch} 기준으로 새 브랜치 ${newBranch} 를 만들고\n커밋 ${patches.length}개를 올린 뒤 PR을 만들까요?`
+      : `${full}\n${branch} 브랜치에 커밋 ${patches.length}개를 푸시할까요?`;
+    if (!confirm(question)) return;
 
     busy = true;
     updatePushBtn();
@@ -449,6 +514,14 @@
       log('브랜치 확인 중…', 'dim');
       const ref = await gh(`/repos/${full}/git/ref/heads/${encPath(branch)}`);
       const baseSha = ref.object.sha;
+      if (prMode) {
+        try {
+          await gh(`/repos/${full}/git/ref/heads/${encPath(newBranch)}`);
+          throw new Error(`브랜치 ${newBranch} 가 이미 있어요. 다른 이름을 써 주세요.`);
+        } catch (e) {
+          if (e.status !== 404) throw e;
+        }
+      }
       const baseCommit = await gh(`/repos/${full}/git/commits/${baseSha}`);
       const tree = await gh(`/repos/${full}/git/trees/${baseCommit.tree.sha}?recursive=1`);
       const map = new Map();
@@ -504,14 +577,40 @@
         log(`커밋 ${k + 1}/${results.length} 생성: ${r.subject}`, 'dim');
       }
 
-      try {
-        await gh(`/repos/${full}/git/refs/heads/${encPath(branch)}`, { method: 'PATCH', body: { sha: parent, force: false } });
-      } catch (e) {
-        if (e.status === 422) throw new Error('그 사이에 브랜치가 바뀌었어요. 다시 푸시해 주세요. (덮어쓰지 않았어요)');
-        throw e;
+      let prUrl = null;
+      if (prMode) {
+        try {
+          await gh(`/repos/${full}/git/refs`, { method: 'POST', body: { ref: `refs/heads/${newBranch}`, sha: parent } });
+        } catch (e) {
+          if (e.status === 422) throw new Error(`브랜치 ${newBranch} 를 만들 수 없어요 (이미 있거나 이름이 잘못됐어요).`);
+          throw e;
+        }
+        log(`✓ 새 브랜치 ${newBranch} 에 커밋 ${made.length}개를 올렸어요`, 'ok');
+        const title = made.length === 1 ? made[0].subject : `${made[0].subject} 외 ${made.length - 1}개`;
+        const body = made.map((m) => `- ${m.subject}`).join('\n') + '\n\n_Patch Pusher로 올림_';
+        try {
+          const pr = await gh(`/repos/${full}/pulls`, { method: 'POST', body: { title, head: newBranch, base: branch, body } });
+          prUrl = pr.html_url;
+          const li = log('', 'ok');
+          const a = el('a', 'pr-link', `PR #${pr.number} 열기 ↗`);
+          a.href = pr.html_url; a.target = '_blank'; a.rel = 'noopener';
+          li.append(a);
+        } catch (e) {
+          const li = log(`PR은 자동으로 못 만들었어요 (${e.status === 403 ? '토큰에 Pull requests 쓰기 권한 필요' : e.message}). `, 'warn');
+          const a = el('a', null, '여기서 직접 만들기 ↗');
+          a.href = `https://github.com/${full}/compare/${encPath(branch)}...${encPath(newBranch)}?expand=1`;
+          a.target = '_blank'; a.rel = 'noopener';
+          li.append(a);
+        }
+      } else {
+        try {
+          await gh(`/repos/${full}/git/refs/heads/${encPath(branch)}`, { method: 'PATCH', body: { sha: parent, force: false } });
+        } catch (e) {
+          if (e.status === 422) throw new Error('그 사이에 브랜치가 바뀌었어요. 다시 푸시해 주세요. (덮어쓰지 않았어요)');
+          throw e;
+        }
+        log(`✓ ${full} @ ${branch} 에 푸시 완료`, 'ok');
       }
-
-      log(`✓ ${full} @ ${branch} 에 푸시 완료`, 'ok');
       for (const m of made) {
         const li = log('', 'commit');
         const a = el('a', null, `${m.sha.slice(0, 7)}  ${m.subject}`);
@@ -525,13 +624,15 @@
       renderPreview();
       recommendRepo();
       saveLast({
-        full, branch, before: baseSha, after: parent, count: made.length,
+        full, branch: prMode ? newBranch : branch, base: branch, mode: prMode ? 'pr' : 'direct', prUrl,
+        before: baseSha, after: parent, count: made.length,
         subject: made.length ? made[made.length - 1].subject : '', at: Date.now(),
       });
+      if (prMode) { $('newBranch').value = autoBranchName(); }
       watchDeploy(full, parent);
     } catch (e) {
       log(e.message, 'err');
-      log('브랜치는 그대로예요 (아무것도 바뀌지 않았어요).', 'dim');
+      log(prMode ? '기존 브랜치는 그대로예요.' : '브랜치는 그대로예요 (아무것도 바뀌지 않았어요).', 'dim');
     } finally {
       busy = false;
       updatePushBtn();
@@ -553,7 +654,9 @@
     const sec = $('secLast');
     if (!last || last.undone || last.dismissed || Date.now() - last.at > LAST_TTL) { sec.classList.add('hidden'); return; }
     const when = new Date(last.at).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' });
-    $('lastInfo').textContent = `${last.full} @ ${last.branch} · 커밋 ${last.count}개 · ${when}\n${last.subject}`;
+    const where = last.mode === 'pr' ? `${last.full} → 새 브랜치 ${last.branch} (PR)` : `${last.full} @ ${last.branch}`;
+    $('lastInfo').textContent = `${where} · 커밋 ${last.count}개 · ${when}\n${last.subject}`;
+    $('btnUndo').textContent = last.mode === 'pr' ? '브랜치 삭제' : '되돌리기';
     sec.classList.remove('hidden');
   }
 
@@ -565,7 +668,11 @@
   $('btnUndo').addEventListener('click', async () => {
     const last = getLast();
     if (!last || busy) return;
-    if (!confirm(`${last.full} @ ${last.branch}\n푸시 전(${last.before.slice(0, 7)})으로 되돌릴까요?\n방금 올린 커밋 ${last.count}개가 브랜치에서 빠져요.`)) return;
+    const isPr = last.mode === 'pr';
+    const q = isPr
+      ? `${last.full}\n새 브랜치 ${last.branch} 를 삭제할까요?\n열려 있는 PR은 자동으로 닫혀요. ${last.base} 브랜치는 원래부터 그대로예요.`
+      : `${last.full} @ ${last.branch}\n푸시 전(${last.before.slice(0, 7)})으로 되돌릴까요?\n방금 올린 커밋 ${last.count}개가 브랜치에서 빠져요.`;
+    if (!confirm(q)) return;
     busy = true;
     updatePushBtn();
     $('btnUndo').disabled = true;
@@ -576,15 +683,21 @@
       if (ref.object.sha !== last.after) {
         throw new Error('그 사이에 브랜치에 다른 커밋이 올라와서 되돌리지 않았어요. (덮어쓰면 그 커밋이 사라져요)');
       }
-      try {
-        await gh(`/repos/${last.full}/git/refs/heads/${encPath(last.branch)}`, { method: 'PATCH', body: { sha: last.before, force: true } });
-      } catch (e) {
-        if (e.status === 422 || e.status === 403) throw new Error(`${e.message}\n브랜치 보호 규칙이 강제 이동을 막고 있을 수 있어요.`);
-        throw e;
+      if (isPr) {
+        await gh(`/repos/${last.full}/git/refs/heads/${encPath(last.branch)}`, { method: 'DELETE' });
+        saveLast({ ...last, undone: true });
+        log(`🗑 ${last.full} 의 브랜치 ${last.branch} 를 삭제했어요`, 'ok');
+      } else {
+        try {
+          await gh(`/repos/${last.full}/git/refs/heads/${encPath(last.branch)}`, { method: 'PATCH', body: { sha: last.before, force: true } });
+        } catch (e) {
+          if (e.status === 422 || e.status === 403) throw new Error(`${e.message}\n브랜치 보호 규칙이 강제 이동을 막고 있을 수 있어요.`);
+          throw e;
+        }
+        saveLast({ ...last, undone: true });
+        log(`↩ ${last.full} @ ${last.branch} 를 ${last.before.slice(0, 7)} 으로 되돌렸어요`, 'ok');
+        watchDeploy(last.full, last.before);
       }
-      saveLast({ ...last, undone: true });
-      log(`↩ ${last.full} @ ${last.branch} 를 ${last.before.slice(0, 7)} 으로 되돌렸어요`, 'ok');
-      watchDeploy(last.full, last.before);
     } catch (e) {
       log(e.message, 'err');
     } finally {
