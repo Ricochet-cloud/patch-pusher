@@ -4,7 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' https://api.github.com; img-src 'self' data:; style-src 'self'; script-src 'self'; manifest-src 'self'">
-  <meta name="theme-color" content="#0d1117">
+  <meta name="theme-color" content="#f6f8fa" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0d1117" media="(prefers-color-scheme: dark)">
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icons/icon-192.png">
   <link rel="apple-touch-icon" href="icons/icon-192.png">
@@ -15,9 +16,9 @@
   <header class="top">
     <div class="brand"><img src="icons/icon-192.png" alt=""><span>Patch Pusher</span></div>
     <div class="top-actions">
-      <button id="btnInstall" class="chip hidden">앱 설치</button>
-      <button id="btnHistory" class="icon-btn" aria-label="푸시 기록">🕘</button>
-      <button id="btnSettings" class="icon-btn" aria-label="설정">⚙</button>
+      <button id="btnInstall" class="chip hidden"><span data-icon="download"></span>설치</button>
+      <button id="btnHistory" class="icon-btn" aria-label="푸시 기록"><span data-icon="clock"></span></button>
+      <button id="btnSettings" class="icon-btn" aria-label="설정"><span data-icon="settings"></span></button>
     </div>
   </header>
 
@@ -26,25 +27,28 @@
 
     <section id="secLast" class="card last hidden">
       <div class="last-row">
+        <span class="last-icon" data-icon="upload"></span>
         <div class="last-text">
           <div class="last-title">최근 푸시</div>
           <div id="lastInfo" class="meta"></div>
         </div>
-        <button id="btnUndo" class="btn danger">되돌리기</button>
-        <button id="btnLastClose" class="icon-btn small" aria-label="닫기">✕</button>
+        <button id="btnUndo" class="btn danger small"><span data-icon="undo"></span><span id="btnUndoLabel">되돌리기</span></button>
+        <button id="btnLastClose" class="icon-btn small" aria-label="닫기"><span data-icon="x"></span></button>
       </div>
     </section>
 
     <section id="secHistory" class="card hidden">
-      <div class="hist-head">
-        <h2>푸시 기록</h2>
-        <button id="btnHistClear" class="chip">기록 지우기</button>
+      <div class="card-head">
+        <h2><span class="h-icon" data-icon="clock"></span>푸시 기록</h2>
+        <button id="btnHistClear" class="chip ghost"><span data-icon="trash"></span>기록 지우기</button>
       </div>
       <ul id="histList" class="hist"></ul>
     </section>
 
     <section id="secSettings" class="card hidden">
-      <h2>GitHub 토큰</h2>
+      <div class="card-head">
+        <h2><span class="h-icon" data-icon="settings"></span>GitHub 토큰</h2>
+      </div>
       <p class="hint">Fine-grained 토큰 → Repository permissions의 <b>Contents: Read and write</b>. 토큰은 이 기기에만 저장돼요.</p>
       <input id="token" type="password" autocomplete="off" spellcheck="false" placeholder="github_pat_…">
       <div class="row">
@@ -57,62 +61,108 @@
       </label>
     </section>
 
-    <section class="card">
+    <section id="secPatch" class="card">
       <h2><span class="step">1</span>패치</h2>
-      <label class="drop" id="drop">
-        <input id="fileInput" type="file" accept=".patch,.diff,.txt,text/*" multiple>
-        <span id="dropLabel">.patch 파일 선택</span>
-        <small>안드로이드는 파일 앱에서 공유 → Patch Pusher</small>
-      </label>
-      <details id="pasteBox">
-        <summary>텍스트로 붙여넣기</summary>
-        <textarea id="pasteText" rows="6" spellcheck="false" placeholder="git format-patch 내용을 붙여넣어요"></textarea>
-        <button id="btnPaste" class="btn">불러오기</button>
-      </details>
+      <div id="pickEmpty">
+        <label class="drop" id="drop">
+          <input id="fileInput" type="file" accept=".patch,.diff,.txt,text/*" multiple>
+          <span class="drop-icon" data-icon="file"></span>
+          <span class="drop-title">.patch 파일 선택</span>
+          <small>여러 개를 한 번에 골라도 돼요 · 안드로이드는 파일 앱에서 공유 → Patch Pusher</small>
+        </label>
+        <details id="pasteBox">
+          <summary>텍스트로 붙여넣기</summary>
+          <textarea id="pasteText" rows="6" spellcheck="false" placeholder="git format-patch 내용을 붙여넣어요"></textarea>
+          <button id="btnPaste" class="btn">불러오기</button>
+        </details>
+      </div>
+      <div id="picked" class="summary-row hidden">
+        <span class="sr-icon" data-icon="file"></span>
+        <div class="sr-text">
+          <div id="pickedName" class="sr-title"></div>
+          <div id="pickedMeta" class="sr-sub"></div>
+        </div>
+        <button id="btnRepick" class="btn small">바꾸기</button>
+        <button id="btnClearPatch" class="icon-btn small" aria-label="패치 비우기"><span data-icon="x"></span></button>
+      </div>
       <div id="patchError" class="error hidden"></div>
     </section>
 
-    <section class="card">
+    <section id="secTarget" class="card">
       <h2><span class="step">2</span>푸시할 곳</h2>
-      <label class="field"><span>레포</span>
-        <div class="row">
-          <select id="repoSel"></select>
-          <button id="btnReloadRepos" class="icon-btn" aria-label="레포 목록 새로고침">↻</button>
+      <div id="targetSummary" class="summary-row hidden">
+        <span class="sr-icon" data-icon="repo"></span>
+        <div class="sr-text">
+          <div id="tsRepo" class="sr-title"></div>
+          <div id="tsBranch" class="sr-sub"></div>
         </div>
-      </label>
-      <div id="repoHint" class="repo-hint hidden"></div>
-      <label class="field"><span id="branchLabel">브랜치</span><select id="branchSel"></select></label>
-      <label class="toggle">
-        <input type="checkbox" id="prMode">
-        <span>새 브랜치에 올리고 PR 만들기</span>
-      </label>
-      <div id="prFields" class="hidden">
-        <label class="field"><span>새 브랜치 이름</span>
+        <button id="btnTargetEdit" class="btn small">변경</button>
+      </div>
+      <div id="targetForm">
+        <label class="field"><span>레포</span>
           <div class="row">
-            <input id="newBranch" type="text" spellcheck="false" autocapitalize="off">
-            <button id="btnNewName" class="icon-btn" aria-label="이름 다시 만들기">↻</button>
+            <select id="repoSel"></select>
+            <button id="btnReloadRepos" class="icon-btn" aria-label="레포 목록 새로고침"><span data-icon="refresh"></span></button>
           </div>
         </label>
+        <div id="repoHint" class="repo-hint hidden"></div>
+        <label class="field"><span id="branchLabel">브랜치</span><select id="branchSel"></select></label>
+        <label class="toggle">
+          <input type="checkbox" id="prMode">
+          <span class="switch"></span>
+          <span>새 브랜치에 올리고 PR 만들기</span>
+        </label>
+        <div id="prFields" class="hidden">
+          <label class="field"><span>새 브랜치 이름</span>
+            <div class="row">
+              <input id="newBranch" type="text" spellcheck="false" autocapitalize="off">
+              <button id="btnNewName" class="icon-btn" aria-label="이름 다시 만들기"><span data-icon="refresh"></span></button>
+            </div>
+          </label>
+        </div>
+        <div class="form-foot"><button id="btnTargetDone" class="btn small ghost">접기</button></div>
       </div>
-      <label class="field hidden" id="msgField"><span>커밋 메시지 <small>(일반 diff라서 직접 입력)</small></span>
-        <input id="commitMsg" type="text" placeholder="예: 버그 수정">
-      </label>
     </section>
 
     <section id="secPreview" class="card hidden">
       <h2><span class="step">3</span>미리보기</h2>
+      <label class="field hidden" id="msgField"><span>커밋 메시지 <small>(일반 diff라서 직접 입력)</small></span>
+        <input id="commitMsg" type="text" placeholder="예: 버그 수정">
+      </label>
       <p id="summary" class="summary"></p>
       <div id="preview"></div>
     </section>
 
-    <button id="btnPush" class="btn primary big" disabled>푸시하기</button>
-
-    <section id="secLog" class="card hidden">
-      <h2>진행 상황</h2>
-      <ol id="log" class="log"></ol>
+    <section id="secResult" class="card hidden">
+      <ol id="steps" class="steps"></ol>
+      <div id="stepDetail" class="step-detail"></div>
+      <div id="resultBody"></div>
       <div id="deploy" class="deploy hidden"></div>
     </section>
   </main>
+
+  <div class="actionbar">
+    <div class="bar-info">
+      <div id="barTitle" class="bar-title"></div>
+      <div id="barSub" class="bar-sub"></div>
+    </div>
+    <button id="btnPush" class="btn primary push-btn" disabled><span data-icon="upload"></span><span id="btnPushLabel">푸시</span></button>
+  </div>
+
+  <div id="toasts" class="toasts" aria-live="polite"></div>
+
+  <div id="sheet" class="sheet-wrap hidden">
+    <div class="sheet-backdrop" id="sheetBackdrop"></div>
+    <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="sheetTitle">
+      <div class="sheet-handle"></div>
+      <h3 id="sheetTitle"></h3>
+      <div id="sheetBody" class="sheet-body"></div>
+      <div class="sheet-actions">
+        <button id="sheetCancel" class="btn">취소</button>
+        <button id="sheetOk" class="btn primary"></button>
+      </div>
+    </div>
+  </div>
 
   <script src="patchlib.js"></script>
   <script src="app.js"></script>

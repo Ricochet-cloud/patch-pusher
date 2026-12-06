@@ -2,13 +2,16 @@
 (() => {
   'use strict';
   const $ = (id) => document.getElementById(id);
-  const KEY = { token: 'pp.token', repo: 'pp.repo', branch: 'pp.branch:', exp: 'pp.tokenExp', hist: 'pp.history' };
+  const KEY = { token: 'pp.token', repo: 'pp.repo', branch: 'pp.branch:', exp: 'pp.tokenExp', hist: 'pp.history', last: 'pp.last', pr: 'pp.prMode' };
   const ls = {
     get: (k) => { try { return localStorage.getItem(k); } catch (e) { return null; } },
     set: (k, v) => { try { localStorage.setItem(k, v); } catch (e) { /* ignore */ } },
     del: (k) => { try { localStorage.removeItem(k); } catch (e) { /* ignore */ } },
   };
   const dec = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const p2 = (n) => String(n).padStart(2, '0');
+  const encPath = (p) => p.split('/').map(encodeURIComponent).join('/');
   const bytesToB64 = (bytes) => {
     let bin = '';
     for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
@@ -19,19 +22,93 @@
     const n = blk.size;
     return n < 1024 ? `${n}B` : n < 1048576 ? `${(n / 1024).toFixed(1)}KB` : `${(n / 1048576).toFixed(1)}MB`;
   };
-  const encPath = (p) => p.split('/').map(encodeURIComponent).join('/');
   const el = (tag, cls, text) => {
     const e = document.createElement(tag);
     if (cls) e.className = cls;
     if (text != null) e.textContent = text;
     return e;
   };
+  const link = (cls, text, href) => {
+    const a = el('a', cls, text);
+    a.href = href; a.target = '_blank'; a.rel = 'noopener';
+    return a;
+  };
+  const placeholder = (text) => { const o = el('option', null, text); o.value = ''; return o; };
+  const vibrate = (p) => { try { if (navigator.vibrate) navigator.vibrate(p); } catch (e) { /* ignore */ } };
+
+  // ---------- 아이콘 (SVG, 선 굵기 통일) ----------
+  const ICONS = {
+    clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+    settings: '<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>',
+    refresh: '<path d="M20 12a8 8 0 1 1-2.34-5.66"/><path d="M20 4v5h-5"/>',
+    x: '<path d="M6 6l12 12M18 6L6 18"/>',
+    pencil: '<path d="M4 20h4L18.5 9.5a2.12 2.12 0 0 0-3-3L5 17v3z"/><path d="M13.5 8.5l2 2"/>',
+    file: '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9 13h6M9 17h4"/>',
+    repo: '<path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20V3H6.5A2.5 2.5 0 0 0 4 5.5z"/><path d="M4 19.5A2.5 2.5 0 0 0 6.5 22H20v-5"/>',
+    check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
+    alert: '<circle cx="12" cy="12" r="9"/><path d="M12 7.5v5.5M12 16.5v.01"/>',
+    undo: '<path d="M9 14L4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/>',
+    external: '<path d="M14 4h6v6M20 4l-9 9"/><path d="M19 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h5"/>',
+    download: '<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>',
+    upload: '<path d="M12 20V8M7 13l5-5 5 5M5 4h14"/>',
+    pr: '<circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="19" r="2"/><path d="M6 7v10M18 17V9a3 3 0 0 0-3-3h-4M13 3.5L10.5 6 13 8.5"/>',
+    trash: '<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/>',
+  };
+  function icon(name) {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('aria-hidden', 'true');
+    svg.setAttribute('class', 'ic');
+    svg.innerHTML = ICONS[name] || '';
+    return svg;
+  }
+  for (const s of document.querySelectorAll('[data-icon]')) {
+    const svg = icon(s.dataset.icon);
+    if (s.className) svg.setAttribute('class', `ic ${s.className}`);
+    s.replaceWith(svg);
+  }
+
+  // ---------- 토스트 ----------
+  function toast(msg, kind = 'info', ms = 3500) {
+    const t = el('div', `toast ${kind}`);
+    t.append(icon(kind === 'err' ? 'alert' : kind === 'ok' ? 'check' : 'alert'), el('span', null, msg));
+    $('toasts').append(t);
+    requestAnimationFrame(() => t.classList.add('show'));
+    setTimeout(() => { t.classList.remove('show'); setTimeout(() => t.remove(), 300); }, ms);
+  }
+
+  // ---------- 하단 시트 확인창 ----------
+  let sheetResolve = null;
+  function sheetConfirm({ title, body, ok, danger = false }) {
+    if (sheetResolve) sheetResolve(false);
+    $('sheetTitle').textContent = title;
+    $('sheetBody').replaceChildren(...(Array.isArray(body) ? body : [body]).filter(Boolean));
+    $('sheetOk').textContent = ok;
+    $('sheetOk').className = danger ? 'btn danger-fill' : 'btn primary';
+    const wrap = $('sheet');
+    wrap.classList.remove('hidden');
+    requestAnimationFrame(() => wrap.classList.add('open'));
+    setTimeout(() => $('sheetOk').focus(), 50);
+    return new Promise((resolve) => { sheetResolve = resolve; });
+  }
+  function closeSheet(result) {
+    const wrap = $('sheet');
+    wrap.classList.remove('open');
+    setTimeout(() => wrap.classList.add('hidden'), 200);
+    if (sheetResolve) { const r = sheetResolve; sheetResolve = null; r(result); }
+  }
+  $('sheetOk').addEventListener('click', () => closeSheet(true));
+  $('sheetCancel').addEventListener('click', () => closeSheet(false));
+  $('sheetBackdrop').addEventListener('click', () => closeSheet(false));
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && sheetResolve) closeSheet(false); });
+  const kv = (k, v) => { const r = el('div', 'kv'); r.append(el('span', 'k', k), el('span', 'v', v)); return r; };
 
   let token = ls.get(KEY.token) || '';
   let patches = null;
+  let patchSource = '';
   let busy = false;
   let repoList = [];
-  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  let targetOpen = false;
 
   // ---------- GitHub API ----------
   let lastHeaders = null;
@@ -67,17 +144,20 @@
     }
   }
 
-  // ---------- 설정 ----------
-  function toggleSettings(show) {
-    const sec = $('secSettings');
+  // ---------- 상단 패널(설정·기록) ----------
+  function togglePanel(id, show) {
+    const sec = $(id);
     const visible = show === undefined ? sec.classList.contains('hidden') : show;
     sec.classList.toggle('hidden', !visible);
+    $(id === 'secSettings' ? 'btnSettings' : 'btnHistory').classList.toggle('active', visible);
+    if (visible) sec.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    return visible;
   }
 
   async function checkUser() {
     if (!token) {
       $('userInfo').textContent = '토큰을 먼저 저장해 주세요.';
-      toggleSettings(true);
+      togglePanel('secSettings', true);
       return false;
     }
     try {
@@ -94,12 +174,12 @@
       return true;
     } catch (e) {
       $('userInfo').textContent = e.message;
-      toggleSettings(true);
+      togglePanel('secSettings', true);
       return false;
     }
   }
 
-  $('btnSettings').addEventListener('click', () => toggleSettings());
+  $('btnSettings').addEventListener('click', () => togglePanel('secSettings'));
   $('btnSaveToken').addEventListener('click', async () => {
     const v = $('token').value.trim();
     if (!v) return;
@@ -109,7 +189,8 @@
     $('expSrc').textContent = '';
     $('token').value = '';
     if (await checkUser()) {
-      toggleSettings(false);
+      togglePanel('secSettings', false);
+      toast('토큰을 저장했어요', 'ok');
       loadRepos();
     }
   });
@@ -121,7 +202,8 @@
     $('userInfo').textContent = '토큰을 지웠어요.';
     $('repoSel').replaceChildren();
     $('branchSel').replaceChildren();
-    updatePushBtn();
+    renderTarget();
+    updateBar();
   });
 
   // ---------- 레포/브랜치 ----------
@@ -139,7 +221,8 @@
   async function loadRepos() {
     if (!token) return;
     const sel = $('repoSel');
-    sel.replaceChildren(el('option', null, '불러오는 중…'));
+    sel.replaceChildren(placeholder('불러오는 중…'));
+    renderTarget();
     try {
       const repos = (await fetchAll('/user/repos?sort=pushed'))
         .filter((r) => !r.permissions || r.permissions.push);
@@ -153,12 +236,13 @@
       }
       const last = ls.get(KEY.repo);
       if (last && repos.some((r) => r.full_name === last)) sel.value = last;
-      if (!repos.length) sel.replaceChildren(el('option', null, '쓸 수 있는 레포가 없어요'));
+      if (!repos.length) sel.replaceChildren(placeholder('쓸 수 있는 레포가 없어요'));
       await loadBranches();
       recommendRepo();
     } catch (e) {
-      sel.replaceChildren(el('option', null, '불러오기 실패'));
-      showPatchError(e.message);
+      sel.replaceChildren(placeholder('불러오기 실패'));
+      toast(e.message, 'err', 6000);
+      renderTarget();
     }
   }
 
@@ -166,8 +250,9 @@
     const full = $('repoSel').value;
     const sel = $('branchSel');
     const opt = $('repoSel').selectedOptions[0];
-    if (!full || !opt || !opt.dataset.def) { sel.replaceChildren(); updatePushBtn(); return; }
-    sel.replaceChildren(el('option', null, '불러오는 중…'));
+    if (!full || !opt || !opt.dataset.def) { sel.replaceChildren(); renderTarget(); updateBar(); return; }
+    sel.replaceChildren(placeholder('불러오는 중…'));
+    renderTarget();
     try {
       const def = opt.dataset.def;
       const names = (await fetchAll(`/repos/${full}/branches`)).map((b) => b.name);
@@ -181,10 +266,11 @@
       const last = ls.get(KEY.branch + full);
       sel.value = last && names.includes(last) ? last : def;
     } catch (e) {
-      sel.replaceChildren(el('option', null, '불러오기 실패'));
-      showPatchError(e.message);
+      sel.replaceChildren(placeholder('불러오기 실패'));
+      toast(e.message, 'err', 6000);
     }
-    updatePushBtn();
+    renderTarget();
+    updateBar();
   }
 
   $('repoSel').addEventListener('change', () => {
@@ -192,12 +278,41 @@
     loadBranches();
     if (lastRec) showRecommendation(lastRec);
   });
+  $('branchSel').addEventListener('change', () => {
+    ls.set(KEY.branch + $('repoSel').value, $('branchSel').value);
+    renderTarget();
+    updateBar();
+  });
+  $('btnReloadRepos').addEventListener('click', (e) => { e.preventDefault(); loadRepos(); });
+
+  // ---------- 푸시할 곳: 접기/펼치기 ----------
+  function targetReady() { return !!(token && $('repoSel').value && $('branchSel').value); }
+  function renderTarget() {
+    const hintWarn = $('repoHint').classList.contains('warn');
+    const showForm = targetOpen || !targetReady() || hintWarn;
+    $('targetForm').classList.toggle('hidden', !showForm);
+    $('targetSummary').classList.toggle('hidden', showForm);
+    $('btnTargetDone').classList.toggle('hidden', !targetReady());
+    if (!showForm) {
+      $('tsRepo').replaceChildren(el('span', null, $('repoSel').value));
+      if ($('repoHint').classList.contains('ok')) {
+        const okb = el('span', 'ok-badge');
+        okb.append(icon('check'), el('span', null, '파일 일치'));
+        $('tsRepo').append(okb);
+      }
+      const b = $('branchSel').value;
+      $('tsBranch').textContent = $('prMode').checked
+        ? `${b} ← 새 브랜치 ${$('newBranch').value} (PR)`
+        : `@ ${b}`;
+    }
+  }
+  $('btnTargetEdit').addEventListener('click', () => { targetOpen = true; renderTarget(); });
+  $('btnTargetDone').addEventListener('click', (e) => { e.preventDefault(); targetOpen = false; renderTarget(); });
 
   // ---------- 새 브랜치 + PR 모드 ----------
-  const pad = (n) => String(n).padStart(2, '0');
   function autoBranchName() {
     const d = new Date();
-    return `patch/${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
+    return `patch/${d.getFullYear()}${p2(d.getMonth() + 1)}${p2(d.getDate())}-${p2(d.getHours())}${p2(d.getMinutes())}${p2(d.getSeconds())}`;
   }
   function branchNameError(n) {
     if (!n) return '새 브랜치 이름을 입력해 주세요.';
@@ -210,16 +325,16 @@
     $('prFields').classList.toggle('hidden', !on);
     $('branchLabel').textContent = on ? '기준 브랜치 (PR 대상)' : '브랜치';
     if (on && !$('newBranch').value) $('newBranch').value = autoBranchName();
-    ls.set('pp.prMode', on ? '1' : '0');
-    updatePushBtn();
+    ls.set(KEY.pr, on ? '1' : '0');
+    renderTarget();
+    updateBar();
   }
-  $('prMode').checked = ls.get('pp.prMode') === '1';
+  $('prMode').checked = ls.get(KEY.pr) === '1';
   $('prMode').addEventListener('change', applyPrMode);
-  $('btnNewName').addEventListener('click', (e) => { e.preventDefault(); $('newBranch').value = autoBranchName(); });
-  applyPrMode();
+  $('newBranch').addEventListener('input', () => { renderTarget(); updateBar(); });
+  $('btnNewName').addEventListener('click', (e) => { e.preventDefault(); $('newBranch').value = autoBranchName(); renderTarget(); });
 
   // ---------- 레포 자동 추천 ----------
-  // 패치가 "이미 있어야 하는 파일"(수정·삭제·이름변경 대상)이 실제로 있는 레포를 찾음
   const treeCache = new Map();
   let recGen = 0;
   let lastRec = null;
@@ -253,15 +368,20 @@
     return set;
   }
 
-  async function recommendRepo() {
+  function setHint(cls, ...nodes) {
     const hint = $('repoHint');
+    hint.className = cls ? `repo-hint ${cls}` : 'repo-hint hidden';
+    hint.replaceChildren(...nodes);
+    renderTarget();
+  }
+
+  async function recommendRepo() {
     const gen = ++recGen;
     lastRec = null;
-    if (!patches || !repoList.length) { hint.classList.add('hidden'); return; }
+    if (!patches || !repoList.length) { setHint(null); return; }
     const { need, fresh } = requiredPaths();
-    if (!need.size) { hint.classList.add('hidden'); return; } // 새 파일만 추가하는 패치는 판단 불가
-    hint.className = 'repo-hint dim';
-    hint.textContent = '패치에 맞는 레포 찾는 중…';
+    if (!need.size) { setHint(null); return; }
+    setHint('dim', el('span', null, '패치에 맞는 레포 찾는 중…'));
 
     const cur = $('repoSel').value;
     const cands = repoList.slice(0, 12);
@@ -296,16 +416,11 @@
   }
 
   function showRecommendation({ best, scored, checked }) {
-    const hint = $('repoHint');
     const cur = $('repoSel').value;
     const curScore = scored.find((s) => s.full === cur);
-    hint.replaceChildren();
     if (curScore && curScore.hit === curScore.total && curScore.clash === 0) {
-      hint.className = 'repo-hint ok';
-      hint.textContent = `✓ 패치의 파일 ${curScore.total}개가 모두 이 레포에 있어요`;
+      setHint('ok', icon('check'), el('span', null, `패치의 파일 ${curScore.total}개가 모두 이 레포에 있어요`));
     } else if (best && best.hit > 0 && best.full !== cur) {
-      hint.className = 'repo-hint warn';
-      hint.append(el('span', null, `추천: ${best.full} (파일 ${best.hit}/${best.total}개 일치) `));
       const b = el('button', 'chip', '이 레포로');
       b.addEventListener('click', async (e) => {
         e.preventDefault();
@@ -314,23 +429,31 @@
         await loadBranches();
         showRecommendation(lastRec);
       });
-      hint.append(b);
+      setHint('warn', icon('alert'), el('span', null, `추천: ${best.full} (파일 ${best.hit}/${best.total}개 일치)`), b);
     } else if (curScore) {
-      hint.className = 'repo-hint warn';
-      hint.textContent = `⚠ 이 레포에는 패치 파일이 ${curScore.hit}/${curScore.total}개만 있어요 (최근 레포 ${checked}개 확인)`;
+      setHint('warn', icon('alert'), el('span', null, `이 레포에는 패치 파일이 ${curScore.hit}/${curScore.total}개만 있어요 (최근 레포 ${checked}개 확인)`));
     } else {
-      hint.className = 'repo-hint warn';
-      hint.textContent = `⚠ 최근 레포 ${checked}개 중에 패치 파일이 있는 레포를 못 찾았어요`;
+      setHint('warn', icon('alert'), el('span', null, `최근 레포 ${checked}개 중에 패치 파일이 있는 레포를 못 찾았어요`));
     }
   }
-  $('branchSel').addEventListener('change', () => ls.set(KEY.branch + $('repoSel').value, $('branchSel').value));
-  $('btnReloadRepos').addEventListener('click', (e) => { e.preventDefault(); loadRepos(); });
 
   // ---------- 패치 불러오기 ----------
   function showPatchError(msg) {
     const box = $('patchError');
-    box.textContent = msg || '';
+    box.replaceChildren();
+    if (msg) box.append(icon('alert'), el('span', null, msg));
     box.classList.toggle('hidden', !msg);
+  }
+
+  function renderPicked() {
+    const has = !!patches;
+    $('pickEmpty').classList.toggle('hidden', has);
+    $('picked').classList.toggle('hidden', !has);
+    if (has) {
+      const files = patches.reduce((n, p) => n + p.files.length, 0);
+      $('pickedName').textContent = patchSource;
+      $('pickedMeta').textContent = `커밋 ${patches.length}개 · 파일 ${files}개`;
+    }
   }
 
   function loadParts(parts) {
@@ -342,17 +465,28 @@
     let o = 0;
     for (const c of chunks) { text.set(c, o); o += c.length; }
     showPatchError('');
-    $('secLog').classList.add('hidden');
+    hideResult();
     try {
       patches = PatchLib.parsePatchText(text);
-      $('dropLabel').textContent = parts.length === 1 ? parts[0].name : `파일 ${parts.length}개`;
+      patchSource = parts.length === 1 ? parts[0].name : `${parts[0].name} 외 ${parts.length - 1}개`;
+      targetOpen = false;
     } catch (e) {
       patches = null;
-      $('dropLabel').textContent = '.patch 파일 선택';
       showPatchError(e.message);
     }
+    renderPicked();
     renderPreview();
-    updatePushBtn();
+    updateBar();
+    recommendRepo();
+  }
+
+  function clearPatch() {
+    patches = null;
+    patchSource = '';
+    showPatchError('');
+    renderPicked();
+    renderPreview();
+    updateBar();
     recommendRepo();
   }
 
@@ -363,15 +497,16 @@
     e.target.value = '';
     loadParts(parts);
   });
-
+  $('btnRepick').addEventListener('click', () => $('fileInput').click());
+  $('btnClearPatch').addEventListener('click', clearPatch);
   $('btnPaste').addEventListener('click', () => {
     const t = $('pasteText').value;
     if (!t.trim()) return;
     loadParts([{ name: '붙여넣은 패치', bytes: new TextEncoder().encode(t) }]);
     $('pasteBox').open = false;
+    $('pasteText').value = '';
   });
 
-  // 안드로이드 공유로 받은 파일 (service worker가 캐시에 넣어 둠)
   async function receiveShared() {
     const u = new URL(location.href);
     if (!u.searchParams.has('shared')) return;
@@ -398,7 +533,17 @@
   }
 
   // ---------- 미리보기 ----------
-  const TYPE_LABEL = { add: '추가', delete: '삭제', modify: '수정', rename: '이름변경', copy: '복사' };
+  const TYPE = {
+    add: ['A', '추가'], delete: ['D', '삭제'], modify: ['M', '수정'], rename: ['R', '이름 변경'], copy: ['C', '복사'],
+  };
+
+  function pathNode(path) {
+    const span = el('span', 'path');
+    const i = path.lastIndexOf('/');
+    if (i >= 0) span.append(el('span', 'dir', path.slice(0, i + 1)));
+    span.append(el('span', 'base', path.slice(i + 1)));
+    return span;
+  }
 
   function diffView(f) {
     const pre = el('pre', 'diff');
@@ -410,7 +555,7 @@
         pre.append(el('span', l.t === '+' ? 'add' : l.t === '-' ? 'del' : 'ctx', l.t + PatchLib.u8(l.s) + '\n'));
       }
     }
-    if (!f.hunks.length) pre.append(el('span', 'hunk', '내용 변경 없음'));
+    if (!f.hunks.length) pre.append(el('span', 'hunk', f.binaryPatch ? '바이너리 파일 — 미리보기 없음' : '내용 변경 없음'));
     return pre;
   }
 
@@ -427,19 +572,27 @@
       const card = el('div', 'patch');
       const head = el('div', 'patch-head');
       head.append(el('span', 'num', String(idx + 1)));
-      const title = el('strong', null, p.plain ? '(일반 diff — 메시지 직접 입력)' : p.subject);
-      head.append(title);
+      const titleWrap = el('div', 'patch-title');
+      const title = el('strong', null, p.plain ? '(일반 diff — 위에서 메시지 입력)' : p.subject);
+      titleWrap.append(title);
+      if (p.author) {
+        const when = p.author.date ? new Date(p.author.date).toLocaleString('ko-KR', { dateStyle: 'medium', timeStyle: 'short' }) : '';
+        titleWrap.append(el('div', 'meta', `${p.author.name} · ${when}`));
+      }
+      head.append(titleWrap);
       card.append(head);
       if (!p.plain) {
-        const editBtn = el('button', 'icon-btn small edit-btn', '✏');
+        const editBtn = el('button', 'icon-btn small edit-btn');
+        editBtn.append(icon('pencil'));
         editBtn.setAttribute('aria-label', '커밋 메시지 수정');
         head.append(editBtn);
-        const editor = el('textarea', 'msg-editor hidden');
+        const editWrap = el('div', 'msg-edit hidden');
+        const editor = el('textarea', 'msg-editor');
         editor.rows = Math.min(10, Math.max(3, p.message.split('\n').length + 1));
         editor.spellcheck = false;
-        editor.value = p.message.replace(/\n+$/, '');
         if (p.original === undefined) p.original = p.message;
-        const reset = el('button', 'chip hidden', '원래대로');
+        editor.value = p.message.replace(/\n+$/, '');
+        const reset = el('button', 'chip ghost hidden', '원래대로');
         const sync = () => {
           const v = editor.value.replace(/\s+$/, '');
           const subject = v.split('\n')[0].trim();
@@ -452,16 +605,14 @@
         };
         editor.addEventListener('input', sync);
         editBtn.addEventListener('click', () => {
-          editor.classList.toggle('hidden');
-          if (!editor.classList.contains('hidden')) editor.focus();
+          const open = editWrap.classList.toggle('hidden') === false;
+          editBtn.classList.toggle('active', open);
+          if (open) editor.focus();
         });
         reset.addEventListener('click', () => { editor.value = p.original.replace(/\n+$/, ''); sync(); });
-        card.append(editor, reset);
+        editWrap.append(editor, reset);
+        card.append(editWrap);
         sync();
-      }
-      if (p.author) {
-        const when = p.author.date ? new Date(p.author.date).toLocaleString('ko-KR', { dateStyle: 'medium', timeStyle: 'short' }) : '';
-        card.append(el('div', 'meta', `${p.author.name} · ${when}`));
       }
       const ul = el('ul', 'files');
       for (const f of p.files) {
@@ -469,13 +620,19 @@
         const li = el('li');
         const det = el('details');
         const sum = el('summary');
-        const modeChanged = f.oldMode && f.newMode && f.oldMode !== f.newMode;
-        sum.append(el('span', `badge t-${f.type}`, TYPE_LABEL[f.type] + (modeChanged ? '·권한' : '')));
-        const name = f.type === 'rename' || f.type === 'copy' ? `${f.oldPath} → ${f.newPath}` : (f.newPath || f.oldPath);
-        sum.append(el('span', 'path', name));
+        const [letter, label] = TYPE[f.type];
+        const badge = el('span', `fbadge t-${f.type}`, letter);
+        badge.title = label;
+        sum.append(badge);
+        const names = el('span', 'names');
+        names.append(pathNode(f.newPath || f.oldPath));
+        if ((f.type === 'rename' || f.type === 'copy') && f.oldPath !== f.newPath) names.append(el('span', 'from', `← ${f.oldPath}`));
+        sum.append(names);
         const st = el('span', 'stat');
-        if (f.binary) st.append(el('span', 'warn', '바이너리 내용 없음 ✕'));
-        else if (f.binaryPatch) st.append(el('span', 'bin', `바이너리 ${fmtSize(f.binaryPatch.forward)}`));
+        const modeChanged = f.oldMode && f.newMode && f.oldMode !== f.newMode;
+        if (modeChanged) st.append(el('span', 'tag', f.newMode === '100755' ? '+x' : '권한'));
+        if (f.binary) st.append(el('span', 'warn', '내용 없음'));
+        else if (f.binaryPatch) st.append(el('span', 'tag', `BIN ${fmtSize(f.binaryPatch.forward)}`));
         else {
           if (f.adds) st.append(el('span', 'plus', `+${f.adds}`));
           if (f.dels) st.append(el('span', 'minus', `−${f.dels}`));
@@ -488,29 +645,99 @@
         li.append(det);
         ul.append(li);
       }
-      if (!p.files.length) ul.append(el('li', 'meta', '변경 없는 커밋'));
+      if (!p.files.length) ul.append(el('li', 'meta empty', '변경 없는 커밋'));
       card.append(ul);
       box.append(card);
     });
     const bin = patches.some((p) => p.files.some((f) => f.binary));
-    $('summary').textContent = `커밋 ${patches.length}개 · 파일 ${files}개 · +${adds} −${dels}` + (bin ? ' · ⚠ 바이너리 내용이 빠진 파일이 있어요 (git diff --binary로 다시 만들어 주세요)' : '');
+    const sum = $('summary');
+    sum.replaceChildren(
+      el('span', null, `커밋 ${patches.length}개 · 파일 ${files}개 `),
+      el('span', 'plus', `+${adds}`), el('span', null, ' '), el('span', 'minus', `−${dels}`),
+    );
+    if (bin) sum.append(el('div', 'warn', '⚠ 바이너리 내용이 빠진 파일이 있어요 (git diff --binary로 다시 만들어 주세요)'));
   }
 
-  function updatePushBtn() {
-    const ok = !busy && patches && token && $('repoSel').value && $('branchSel').value &&
-      !patches.some((p) => p.files.some((f) => f.binary));
+  // ---------- 하단 고정 바 ----------
+  function stats() {
+    let adds = 0, dels = 0, files = 0;
+    for (const p of patches || []) for (const f of p.files) { adds += f.adds; dels += f.dels; files++; }
+    return { adds, dels, files };
+  }
+  function updateBar() {
+    const pr = $('prMode').checked;
+    const full = $('repoSel').value;
+    const branch = $('branchSel').value;
+    const hasBin = patches && patches.some((p) => p.files.some((f) => f.binary));
+    let reason = null;
+    if (!token) reason = 'GitHub 토큰이 필요해요';
+    else if (!patches) reason = '패치를 선택해 주세요';
+    else if (!full || !branch) reason = '레포와 브랜치를 골라 주세요';
+    else if (hasBin) reason = '바이너리 내용이 빠진 패치예요';
+    const ok = !busy && !reason;
     $('btnPush').disabled = !ok;
-    const verb = $('prMode').checked ? 'PR로 올리기' : '푸시하기';
-    $('btnPush').textContent = busy ? '올리는 중…' : patches ? `${verb} (커밋 ${patches.length}개)` : verb;
+    $('btnPushLabel').textContent = busy ? '올리는 중…' : pr ? 'PR 만들기' : '푸시';
+    $('btnPush').classList.toggle('busy', busy);
+    if (reason) {
+      $('barTitle').textContent = reason;
+      $('barSub').textContent = full ? `${full.split('/')[1]}${branch ? ' @ ' + branch : ''}` : '';
+    } else {
+      const s = stats();
+      $('barTitle').textContent = pr ? `${full.split('/')[1]} ← ${$('newBranch').value}` : `${full.split('/')[1]} @ ${branch}`;
+      $('barSub').textContent = `커밋 ${patches.length}개 · +${s.adds} −${s.dels}`;
+    }
   }
 
-  // ---------- 로그 ----------
-  function log(msg, kind) {
-    $('secLog').classList.remove('hidden');
-    const li = el('li', kind || '', msg);
-    $('log').append(li);
-    li.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
-    return li;
+  // ---------- 진행 단계 + 결과 카드 ----------
+  let resultFor = null;
+  function hideResult() { $('secResult').classList.add('hidden'); stopDeploy(); resultFor = null; renderLast(); }
+  function progStart(labels) {
+    const ol = $('steps');
+    ol.replaceChildren(...labels.map((t, i) => {
+      const li = el('li', i === 0 ? 'active' : '');
+      li.append(el('span', 'dot-n', String(i + 1)), el('span', 'lbl', t));
+      return li;
+    }));
+    ol.classList.remove('hidden');
+    $('stepDetail').textContent = '';
+    $('stepDetail').classList.remove('hidden');
+    $('resultBody').replaceChildren();
+    $('secResult').classList.remove('hidden');
+    $('secResult').scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }
+  function progStep(i, detail) {
+    [...$('steps').children].forEach((li, k) => {
+      li.className = k < i ? 'done' : k === i ? 'active' : '';
+      const n = li.querySelector('.dot-n');
+      n.replaceChildren(k < i ? icon('check') : document.createTextNode(String(k + 1)));
+    });
+    if (detail !== undefined) $('stepDetail').textContent = detail;
+  }
+  function progDetail(t) { $('stepDetail').textContent = t; }
+  function progFinish(failed) {
+    const lis = [...$('steps').children];
+    if (failed) {
+      const cur = lis.find((li) => li.classList.contains('active'));
+      if (cur) { cur.className = 'failed'; cur.querySelector('.dot-n').replaceChildren(icon('x')); }
+    } else progStep(lis.length);
+    $('stepDetail').classList.add('hidden');
+  }
+  function resultHead(kind, title, sub) {
+    const box = el('div', `result-head ${kind}`);
+    const ic = el('span', 'result-icon');
+    ic.append(icon(kind === 'ok' ? 'check' : kind === 'undo' ? 'undo' : 'alert'));
+    const txt = el('div', 'result-text');
+    txt.append(el('div', 'result-title', title));
+    if (sub) txt.append(el('div', 'result-sub', sub));
+    box.append(ic, txt);
+    return box;
+  }
+  function showResultOnly(nodes) {
+    $('steps').classList.add('hidden');
+    $('stepDetail').classList.add('hidden');
+    $('resultBody').replaceChildren(...nodes);
+    $('secResult').classList.remove('hidden');
+    $('secResult').scrollIntoView({ behavior: 'smooth', block: 'center' });
   }
 
   // ---------- 푸시 ----------
@@ -521,27 +748,40 @@
     const plainMsg = $('commitMsg').value.trim();
     if (patches.some((p) => p.plain) && !plainMsg) {
       $('commitMsg').focus();
-      showPatchError('일반 diff는 커밋 메시지를 입력해야 해요.');
+      toast('일반 diff는 커밋 메시지를 입력해야 해요', 'err');
       return;
     }
     const prMode = $('prMode').checked;
     const newBranch = $('newBranch').value.trim();
     if (prMode) {
       const bad = branchNameError(newBranch);
-      if (bad) { $('newBranch').focus(); showPatchError(bad); return; }
+      if (bad) { targetOpen = true; renderTarget(); $('newBranch').focus(); toast(bad, 'err'); return; }
     }
-    const question = prMode
-      ? `${full}\n${branch} 기준으로 새 브랜치 ${newBranch} 를 만들고\n커밋 ${patches.length}개를 올린 뒤 PR을 만들까요?`
-      : `${full}\n${branch} 브랜치에 커밋 ${patches.length}개를 푸시할까요?`;
-    if (!confirm(question)) return;
+
+    const s = stats();
+    const list = el('ol', 'sheet-commits');
+    for (const p of patches) list.append(el('li', null, p.plain ? plainMsg : p.subject));
+    const ok = await sheetConfirm({
+      title: prMode ? 'PR을 만들까요?' : `${branch}에 푸시할까요?`,
+      body: [
+        kv('레포', full),
+        prMode ? kv('브랜치', `${branch} ← 새 브랜치 ${newBranch}`) : kv('브랜치', branch),
+        kv('변경', `커밋 ${patches.length}개 · 파일 ${s.files}개 · +${s.adds} −${s.dels}`),
+        list,
+        el('p', 'sheet-note', prMode ? `기준 브랜치(${branch})는 그대로 두고, 새 브랜치에 올려서 PR을 열어요.` : '패치가 하나라도 안 맞으면 아무것도 바뀌지 않아요.'),
+      ],
+      ok: prMode ? 'PR 만들기' : '푸시',
+    });
+    if (!ok) return;
 
     busy = true;
-    updatePushBtn();
-    $('log').replaceChildren();
+    updateBar();
     stopDeploy();
     showPatchError('');
+    const labels = ['확인', '적용', '커밋', prMode ? 'PR' : '푸시'];
+    progStart(labels);
     try {
-      log('브랜치 확인 중…', 'dim');
+      progStep(0, '브랜치와 파일 목록 확인 중…');
       const ref = await gh(`/repos/${full}/git/ref/heads/${encPath(branch)}`);
       const baseSha = ref.object.sha;
       if (prMode) {
@@ -556,7 +796,6 @@
       const tree = await gh(`/repos/${full}/git/trees/${baseCommit.tree.sha}?recursive=1`);
       const map = new Map();
       for (const e of tree.tree) if (e.type === 'blob' || e.type === 'commit') map.set(e.path, { mode: e.mode, sha: e.sha });
-      if (tree.truncated) log('레포가 커서 파일 목록이 잘렸어요. 필요한 파일은 하나씩 찾을게요.', 'dim');
 
       const repo = {
         getEntry: async (p) => {
@@ -571,19 +810,21 @@
             throw e;
           }
         },
-        getBytes: async (sha) => {
+        getBytes: async (sha, path) => {
+          progDetail(`읽는 중: ${path}`);
           const b = await gh(`/repos/${full}/git/blobs/${sha}`);
           return b.encoding === 'base64' ? PatchLib.b64ToBytes(b.content) : new TextEncoder().encode(b.content);
         },
       };
 
-      log('패치 적용 확인 중…', 'dim');
+      progStep(1, '패치가 깔끔하게 들어가는지 확인 중…');
       const results = await PatchLib.buildSeries(patches, repo, { message: plainMsg });
-      log('모든 변경이 깔끔하게 들어가요. 커밋 만드는 중…', 'dim');
 
+      progStep(2, '커밋 만드는 중…');
       let parent = baseSha, parentTree = baseCommit.tree.sha;
       const made = [];
       for (const [k, r] of results.entries()) {
+        progDetail(`커밋 ${k + 1}/${results.length}: ${r.subject}`);
         const entries = [];
         for (const [path, e] of r.changes) {
           if (e === null) { entries.push({ path, mode: '100644', type: 'blob', sha: null }); continue; }
@@ -608,10 +849,10 @@
         parent = c.sha;
         parentTree = treeSha;
         made.push({ sha: c.sha, subject: r.subject });
-        log(`커밋 ${k + 1}/${results.length} 생성: ${r.subject}`, 'dim');
       }
 
-      let prUrl = null;
+      progStep(3, prMode ? '새 브랜치 만들고 PR 여는 중…' : '브랜치 업데이트 중…');
+      let prUrl = null, prNumber = null, prError = null;
       if (prMode) {
         try {
           await gh(`/repos/${full}/git/refs`, { method: 'POST', body: { ref: `refs/heads/${newBranch}`, sha: parent } });
@@ -619,22 +860,14 @@
           if (e.status === 422) throw new Error(`브랜치 ${newBranch} 를 만들 수 없어요 (이미 있거나 이름이 잘못됐어요).`);
           throw e;
         }
-        log(`✓ 새 브랜치 ${newBranch} 에 커밋 ${made.length}개를 올렸어요`, 'ok');
         const title = made.length === 1 ? made[0].subject : `${made[0].subject} 외 ${made.length - 1}개`;
-        const body = made.map((m) => `- ${m.subject}`).join('\n') + '\n\n_Patch Pusher로 올림_';
+        const prBody = made.map((m) => `- ${m.subject}`).join('\n') + '\n\n_Patch Pusher로 올림_';
         try {
-          const pr = await gh(`/repos/${full}/pulls`, { method: 'POST', body: { title, head: newBranch, base: branch, body } });
+          const pr = await gh(`/repos/${full}/pulls`, { method: 'POST', body: { title, head: newBranch, base: branch, body: prBody } });
           prUrl = pr.html_url;
-          const li = log('', 'ok');
-          const a = el('a', 'pr-link', `PR #${pr.number} 열기 ↗`);
-          a.href = pr.html_url; a.target = '_blank'; a.rel = 'noopener';
-          li.append(a);
+          prNumber = pr.number;
         } catch (e) {
-          const li = log(`PR은 자동으로 못 만들었어요 (${e.status === 403 ? '토큰에 Pull requests 쓰기 권한 필요' : e.message}). `, 'warn');
-          const a = el('a', null, '여기서 직접 만들기 ↗');
-          a.href = `https://github.com/${full}/compare/${encPath(branch)}...${encPath(newBranch)}?expand=1`;
-          a.target = '_blank'; a.rel = 'noopener';
-          li.append(a);
+          prError = e.status === 403 ? '토큰에 Pull requests 쓰기 권한이 필요해요' : e.message;
         }
       } else {
         try {
@@ -643,58 +876,89 @@
           if (e.status === 422) throw new Error('그 사이에 브랜치가 바뀌었어요. 다시 푸시해 주세요. (덮어쓰지 않았어요)');
           throw e;
         }
-        log(`✓ ${full} @ ${branch} 에 푸시 완료`, 'ok');
       }
-      for (const m of made) {
-        const li = log('', 'commit');
-        const a = el('a', null, `${m.sha.slice(0, 7)}  ${m.subject}`);
-        a.href = `https://github.com/${full}/commit/${m.sha}`;
-        a.target = '_blank';
-        a.rel = 'noopener';
-        li.append(a);
-      }
-      patches = null;
-      $('dropLabel').textContent = '.patch 파일 선택';
-      renderPreview();
-      recommendRepo();
-      saveLast({
+      progFinish(false);
+      vibrate([25, 50, 25]);
+
+      const record = {
         full, branch: prMode ? newBranch : branch, base: branch, mode: prMode ? 'pr' : 'direct', prUrl,
         before: baseSha, after: parent, count: made.length,
         subject: made.length ? made[made.length - 1].subject : '', at: Date.now(),
-      });
-      addHist({
-        at: Date.now(), full, branch: prMode ? newBranch : branch, base: branch, mode: prMode ? 'pr' : 'direct',
-        prUrl, before: baseSha, after: parent, count: made.length, subjects: made.map((m) => m.subject),
-      });
-      if (prMode) { $('newBranch').value = autoBranchName(); }
+      };
+      resultFor = parent;
+      saveLast(record);
+      addHist({ ...record, subjects: made.map((m) => m.subject) });
+
+      const body = [resultHead('ok',
+        prMode ? (prUrl ? `PR #${prNumber}을 만들었어요` : `새 브랜치에 올렸어요`) : '푸시 완료',
+        prMode ? `${full} · ${newBranch} → ${branch}` : `${full} @ ${branch}`)];
+      if (prUrl) {
+        const a = link('btn primary wide', '', prUrl);
+        a.append(icon('pr'), el('span', null, `PR #${prNumber} 열기`));
+        body.push(a);
+      } else if (prError) {
+        const w = el('div', 'notice warn');
+        w.append(icon('alert'), el('span', null, `PR은 자동으로 못 만들었어요 (${prError}). `),
+          link(null, '여기서 직접 만들기', `https://github.com/${full}/compare/${encPath(branch)}...${encPath(newBranch)}?expand=1`));
+        body.push(w);
+      }
+      const cl = el('ul', 'commit-list');
+      for (const m of made) {
+        const li = el('li');
+        const a = link(null, '', `https://github.com/${full}/commit/${m.sha}`);
+        a.append(el('code', null, m.sha.slice(0, 7)), el('span', null, m.subject));
+        li.append(a);
+        cl.append(li);
+      }
+      body.push(cl);
+      const undoBtn = el('button', 'btn danger small');
+      undoBtn.append(icon(prMode ? 'trash' : 'undo'), el('span', null, prMode ? '브랜치 삭제' : '되돌리기'));
+      undoBtn.addEventListener('click', () => doUndo());
+      const actions = el('div', 'result-actions');
+      actions.append(undoBtn);
+      body.push(actions);
+      $('resultBody').replaceChildren(...body);
+
+      patches = null;
+      patchSource = '';
+      renderPicked();
+      renderPreview();
+      recommendRepo();
+      if (prMode) $('newBranch').value = autoBranchName();
+      renderTarget();
+      toast(prMode ? 'PR을 만들었어요' : '푸시 완료!', 'ok');
       watchDeploy(full, parent);
     } catch (e) {
-      log(e.message, 'err');
-      log(prMode ? '기존 브랜치는 그대로예요.' : '브랜치는 그대로예요 (아무것도 바뀌지 않았어요).', 'dim');
+      progFinish(true);
+      vibrate(150);
+      const nb = [resultHead('err', '푸시하지 못했어요', prMode ? '기존 브랜치는 그대로예요.' : '브랜치는 그대로예요 (아무것도 바뀌지 않았어요).')];
+      nb.push(el('div', 'notice err-text', e.message));
+      $('resultBody').replaceChildren(...nb);
     } finally {
       busy = false;
-      updatePushBtn();
+      updateBar();
     }
   }
   $('btnPush').addEventListener('click', push);
 
-  // ---------- 최근 푸시 되돌리기 ----------
-  const LAST_KEY = 'pp.last';
+  // ---------- 최근 푸시 / 되돌리기 ----------
   const LAST_TTL = 24 * 60 * 60 * 1000;
-
   function getLast() {
-    try { return JSON.parse(ls.get(LAST_KEY) || 'null'); } catch (e) { return null; }
+    try { return JSON.parse(ls.get(KEY.last) || 'null'); } catch (e) { return null; }
   }
-  function saveLast(v) { ls.set(LAST_KEY, JSON.stringify(v)); renderLast(); }
+  function saveLast(v) { ls.set(KEY.last, JSON.stringify(v)); renderLast(); }
 
   function renderLast() {
     const last = getLast();
     const sec = $('secLast');
-    if (!last || last.undone || last.dismissed || Date.now() - last.at > LAST_TTL) { sec.classList.add('hidden'); return; }
+    if (!last || last.undone || last.dismissed || Date.now() - last.at > LAST_TTL || last.after === resultFor) {
+      sec.classList.add('hidden');
+      return;
+    }
     const when = new Date(last.at).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' });
-    const where = last.mode === 'pr' ? `${last.full} → 새 브랜치 ${last.branch} (PR)` : `${last.full} @ ${last.branch}`;
+    const where = last.mode === 'pr' ? `${last.full} ← ${last.branch} (PR)` : `${last.full} @ ${last.branch}`;
     $('lastInfo').textContent = `${where} · 커밋 ${last.count}개 · ${when}\n${last.subject}`;
-    $('btnUndo').textContent = last.mode === 'pr' ? '브랜치 삭제' : '되돌리기';
+    $('btnUndoLabel').textContent = last.mode === 'pr' ? '브랜치 삭제' : '되돌리기';
     sec.classList.remove('hidden');
   }
 
@@ -702,19 +966,26 @@
     const last = getLast();
     if (last) saveLast({ ...last, dismissed: true });
   });
+  $('btnUndo').addEventListener('click', () => doUndo());
 
-  $('btnUndo').addEventListener('click', async () => {
+  async function doUndo() {
     const last = getLast();
-    if (!last || busy) return;
+    if (!last || busy || last.undone) return;
     const isPr = last.mode === 'pr';
-    const q = isPr
-      ? `${last.full}\n새 브랜치 ${last.branch} 를 삭제할까요?\n열려 있는 PR은 자동으로 닫혀요. ${last.base} 브랜치는 원래부터 그대로예요.`
-      : `${last.full} @ ${last.branch}\n푸시 전(${last.before.slice(0, 7)})으로 되돌릴까요?\n방금 올린 커밋 ${last.count}개가 브랜치에서 빠져요.`;
-    if (!confirm(q)) return;
+    const ok = await sheetConfirm({
+      title: isPr ? '새 브랜치를 삭제할까요?' : '푸시를 되돌릴까요?',
+      body: isPr
+        ? [kv('레포', last.full), kv('대상', last.branch),
+          el('p', 'sheet-note', `열려 있는 PR은 자동으로 닫혀요. ${last.base} 브랜치는 원래부터 그대로예요.`)]
+        : [kv('레포', last.full), kv('브랜치', last.branch), kv('되돌릴 위치', `${last.before.slice(0, 7)} (푸시 전)`),
+          el('p', 'sheet-note', `방금 올린 커밋 ${last.count}개가 브랜치에서 빠져요. 그 사이 다른 커밋이 올라왔으면 되돌리지 않아요.`)],
+      ok: isPr ? '브랜치 삭제' : '되돌리기',
+      danger: true,
+    });
+    if (!ok) return;
     busy = true;
-    updatePushBtn();
+    updateBar();
     $('btnUndo').disabled = true;
-    $('log').replaceChildren();
     stopDeploy();
     try {
       const ref = await gh(`/repos/${last.full}/git/ref/heads/${encPath(last.branch)}`);
@@ -723,9 +994,6 @@
       }
       if (isPr) {
         await gh(`/repos/${last.full}/git/refs/heads/${encPath(last.branch)}`, { method: 'DELETE' });
-        saveLast({ ...last, undone: true });
-        markHistUndone(last.after);
-        log(`🗑 ${last.full} 의 브랜치 ${last.branch} 를 삭제했어요`, 'ok');
       } else {
         try {
           await gh(`/repos/${last.full}/git/refs/heads/${encPath(last.branch)}`, { method: 'PATCH', body: { sha: last.before, force: true } });
@@ -733,25 +1001,29 @@
           if (e.status === 422 || e.status === 403) throw new Error(`${e.message}\n브랜치 보호 규칙이 강제 이동을 막고 있을 수 있어요.`);
           throw e;
         }
-        saveLast({ ...last, undone: true });
-        markHistUndone(last.after);
-        log(`↩ ${last.full} @ ${last.branch} 를 ${last.before.slice(0, 7)} 으로 되돌렸어요`, 'ok');
-        watchDeploy(last.full, last.before);
       }
+      saveLast({ ...last, undone: true });
+      markHistUndone(last.after);
+      vibrate(40);
+      toast(isPr ? '브랜치를 삭제했어요' : '되돌렸어요', 'ok');
+      resultFor = null;
+      showResultOnly([resultHead('undo',
+        isPr ? '새 브랜치를 삭제했어요' : '푸시를 되돌렸어요',
+        isPr ? `${last.full} · ${last.branch}` : `${last.full} @ ${last.branch} → ${last.before.slice(0, 7)}`)]);
+      if (!isPr) watchDeploy(last.full, last.before);
     } catch (e) {
-      log(e.message, 'err');
+      toast(e.message, 'err', 7000);
     } finally {
       busy = false;
       $('btnUndo').disabled = false;
-      updatePushBtn();
+      updateBar();
     }
-  });
+  }
 
   // ---------- 배포(Actions) 상태 ----------
   let deployGen = 0;
   function stopDeploy() { deployGen++; $('deploy').classList.add('hidden'); }
 
-  // 토큰에 Actions 권한이 없어도 공개 레포는 익명으로 읽을 수 있음
   async function ghRead(path) {
     try { return await gh(path); }
     catch (e) {
@@ -785,8 +1057,9 @@
   async function watchDeploy(full, sha) {
     const gen = ++deployGen;
     const box = $('deploy');
+    const title = () => el('div', 'deploy-title', '배포 / Actions');
     box.classList.remove('hidden');
-    box.replaceChildren(el('div', 'deploy-title', '배포 / Actions'), el('div', 'dim', '워크플로 확인 중…'));
+    box.replaceChildren(title(), el('div', 'dim', '워크플로 확인 중…'));
     const start = Date.now();
     const site = siteUrl(full);
     while (gen === deployGen) {
@@ -795,8 +1068,7 @@
         runs = (await ghRead(`/repos/${full}/actions/runs?head_sha=${sha}&per_page=10`)).workflow_runs || [];
       } catch (e) {
         if (gen !== deployGen) return;
-        box.replaceChildren(el('div', 'deploy-title', '배포 / Actions'),
-          el('div', 'dim', '상태를 볼 수 없어요. 비공개 레포면 토큰에 Actions: Read-only 권한을 추가해 주세요.'));
+        box.replaceChildren(title(), el('div', 'dim', '상태를 볼 수 없어요. 비공개 레포면 토큰에 Actions: Read-only 권한을 추가해 주세요.'));
         return;
       }
       if (gen !== deployGen) return;
@@ -804,17 +1076,15 @@
       for (const r of runs) {
         const [label, cls] = RUN_STATE(r);
         const li = el('li', cls);
-        const a = el('a', null, r.name || r.display_title || 'workflow');
-        a.href = r.html_url; a.target = '_blank'; a.rel = 'noopener';
-        li.append(el('span', `dot ${cls}`), a, el('span', 'run-state', label));
+        li.append(el('span', `dot ${cls}`), link(null, r.name || r.display_title || 'workflow', r.html_url), el('span', 'run-state', label));
         list.append(li);
       }
-      const parts = [el('div', 'deploy-title', '배포 / Actions'), list];
+      const parts = [title(), list];
       const done = runs.length && runs.every((r) => r.status === 'completed');
       const elapsed = Date.now() - start;
 
       if (!runs.length && elapsed > 45000) {
-        box.replaceChildren(el('div', 'deploy-title', '배포 / Actions'), el('div', 'dim', '이 커밋으로 실행된 워크플로가 없어요. (Pages를 안 쓰는 레포일 수 있어요)'));
+        box.replaceChildren(title(), el('div', 'dim', '이 커밋으로 실행된 워크플로가 없어요. (Pages를 안 쓰는 레포일 수 있어요)'));
         return;
       }
       if (!runs.length) parts.push(el('div', 'dim', '워크플로 시작 기다리는 중…'));
@@ -825,8 +1095,8 @@
         else {
           parts.push(el('div', 'ok', '✓ 모두 완료'));
           if (hasPages) {
-            const a = el('a', 'site-link', '사이트 열기 ↗');
-            a.href = await site; a.target = '_blank'; a.rel = 'noopener';
+            const a = link('btn primary wide site-link', '', await site);
+            a.append(icon('external'), el('span', null, '사이트 열기'));
             parts.push(a);
           }
         }
@@ -840,7 +1110,6 @@
   }
 
   // ---------- 토큰 만료 알림 ----------
-  const p2 = (n) => String(n).padStart(2, '0');
   function parseExp(h) {
     if (!h) return null;
     const m = h.trim().match(/^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}(?::\d{2})?)\s*(UTC|Z|[+-]\d{2}:?\d{2})?$/);
@@ -860,13 +1129,10 @@
     input.value = `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}`;
     const days = Math.ceil((d - Date.now()) / 86400000);
     if (days > 7) { banner.classList.add('hidden'); return; }
-    banner.replaceChildren(el('span', null, days <= 0
-      ? '⛔ GitHub 토큰이 만료됐어요. '
-      : `⚠ GitHub 토큰이 ${days}일 뒤(${d.toLocaleDateString('ko-KR')}) 만료돼요. `));
-    const a = el('a', null, '새 토큰 만들기 ↗');
-    a.href = 'https://github.com/settings/personal-access-tokens';
-    a.target = '_blank'; a.rel = 'noopener';
-    banner.append(a);
+    banner.replaceChildren(icon('alert'), el('span', null, days <= 0
+      ? 'GitHub 토큰이 만료됐어요.'
+      : `GitHub 토큰이 ${days}일 뒤(${d.toLocaleDateString('ko-KR')}) 만료돼요.`),
+    link(null, '새 토큰 만들기', 'https://github.com/settings/personal-access-tokens'));
     banner.className = days <= 0 ? 'banner err' : 'banner';
   }
   $('tokenExp').addEventListener('change', () => {
@@ -891,37 +1157,39 @@
     const list = $('histList');
     const h = getHist();
     list.replaceChildren();
-    if (!h.length) { list.append(el('li', 'meta', '아직 기록이 없어요.')); return; }
+    if (!h.length) { list.append(el('li', 'meta empty', '아직 기록이 없어요.')); return; }
     for (const x of h) {
       const li = el('li', x.undone ? 'undone' : '');
       const d = new Date(x.at);
       const top = el('div', 'hist-top');
-      top.append(el('span', 'hist-time', `${d.getMonth() + 1}/${d.getDate()} ${p2(d.getHours())}:${p2(d.getMinutes())}`));
-      top.append(el('span', 'hist-repo', x.full));
+      const ic = el('span', `hist-ic ${x.mode === 'pr' ? 'pr' : 'direct'}`);
+      ic.append(icon(x.mode === 'pr' ? 'pr' : 'upload'));
+      top.append(ic, el('span', 'hist-repo', x.full));
       if (x.undone) top.append(el('span', 'tag', x.mode === 'pr' ? '삭제됨' : '되돌림'));
+      top.append(el('span', 'hist-time', `${d.getMonth() + 1}/${d.getDate()} ${p2(d.getHours())}:${p2(d.getMinutes())}`));
       li.append(top);
-      li.append(el('div', 'meta', `${x.mode === 'pr' ? `새 브랜치 ${x.branch} → ${x.base} PR` : `@ ${x.branch}`} · 커밋 ${x.count}개`));
+      li.append(el('div', 'meta', `${x.mode === 'pr' ? `${x.base} ← ${x.branch}` : `@ ${x.branch}`} · 커밋 ${x.count}개`));
       const subj = el('ul', 'hist-subj');
       for (const t of x.subjects.slice(0, 3)) subj.append(el('li', null, t));
       if (x.subjects.length > 3) subj.append(el('li', 'meta', `외 ${x.subjects.length - 3}개`));
       li.append(subj);
       const links = el('div', 'hist-links');
-      const mk = (text, href) => { const a = el('a', null, text); a.href = href; a.target = '_blank'; a.rel = 'noopener'; links.append(a); };
-      if (x.prUrl) mk('PR ↗', x.prUrl);
-      mk(x.count > 1 ? '변경 비교 ↗' : '커밋 ↗', x.count > 1
+      if (x.prUrl) links.append(link(null, 'PR', x.prUrl));
+      links.append(link(null, x.count > 1 ? '변경 비교' : '커밋', x.count > 1
         ? `https://github.com/${x.full}/compare/${x.before.slice(0, 12)}...${x.after.slice(0, 12)}`
-        : `https://github.com/${x.full}/commit/${x.after}`);
+        : `https://github.com/${x.full}/commit/${x.after}`));
       li.append(links);
       list.append(li);
     }
   }
-  $('btnHistory').addEventListener('click', () => {
-    const sec = $('secHistory');
-    sec.classList.toggle('hidden');
-    if (!sec.classList.contains('hidden')) { renderHist(); sec.scrollIntoView({ behavior: 'smooth', block: 'start' }); }
-  });
-  $('btnHistClear').addEventListener('click', () => {
-    if (confirm('푸시 기록을 모두 지울까요? (GitHub에는 영향 없어요)')) setHist([]);
+  $('btnHistory').addEventListener('click', () => { if (togglePanel('secHistory')) renderHist(); });
+  $('btnHistClear').addEventListener('click', async () => {
+    const ok = await sheetConfirm({
+      title: '푸시 기록을 지울까요?',
+      body: el('p', 'sheet-note', '이 기기에 저장된 기록만 지워요. GitHub에는 아무 영향 없어요.'),
+      ok: '기록 지우기', danger: true,
+    });
+    if (ok) { setHist([]); toast('기록을 지웠어요', 'ok'); }
   });
 
   // ---------- 설치 버튼 / SW ----------
@@ -944,11 +1212,14 @@
   }
 
   // ---------- 시작 ----------
+  applyPrMode();
+  renderPicked();
   (async () => {
     renderLast();
     renderExp();
     await receiveShared();
     if (await checkUser()) await loadRepos();
-    updatePushBtn();
+    renderTarget();
+    updateBar();
   })();
 })();
