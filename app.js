@@ -20,6 +20,8 @@
   let token = ls.get(KEY.token) || '';
   let patches = null;
   let busy = false;
+  let repoList = [];
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
   // ---------- GitHub API ----------
   async function gh(path, { method = 'GET', body } = {}) {
@@ -117,6 +119,7 @@
     try {
       const repos = (await fetchAll('/user/repos?sort=pushed'))
         .filter((r) => !r.permissions || r.permissions.push);
+      repoList = repos;
       sel.replaceChildren();
       for (const r of repos) {
         const o = el('option', null, r.full_name);
@@ -128,6 +131,7 @@
       if (last && repos.some((r) => r.full_name === last)) sel.value = last;
       if (!repos.length) sel.replaceChildren(el('option', null, '쓸 수 있는 레포가 없어요'));
       await loadBranches();
+      recommendRepo();
     } catch (e) {
       sel.replaceChildren(el('option', null, '불러오기 실패'));
       showPatchError(e.message);
@@ -159,7 +163,117 @@
     updatePushBtn();
   }
 
-  $('repoSel').addEventListener('change', () => { ls.set(KEY.repo, $('repoSel').value); loadBranches(); });
+  $('repoSel').addEventListener('change', () => {
+    ls.set(KEY.repo, $('repoSel').value);
+    loadBranches();
+    if (lastRec) showRecommendation(lastRec);
+  });
+
+  // ---------- 레포 자동 추천 ----------
+  // 패치가 "이미 있어야 하는 파일"(수정·삭제·이름변경 대상)이 실제로 있는 레포를 찾음
+  const treeCache = new Map();
+  let recGen = 0;
+  let lastRec = null;
+
+  function requiredPaths() {
+    const need = new Set(), fresh = new Set(), created = new Set(), removed = new Set();
+    for (const p of patches || []) {
+      for (const f of p.files) {
+        if (f.type === 'add') {
+          if (!removed.has(f.newPath)) fresh.add(f.newPath);
+          created.add(f.newPath);
+        } else {
+          if (!created.has(f.oldPath) && !removed.has(f.oldPath)) need.add(f.oldPath);
+          if (f.type === 'delete' || f.type === 'rename') removed.add(f.oldPath);
+          if (f.newPath) created.add(f.newPath);
+        }
+      }
+    }
+    return { need, fresh };
+  }
+
+  async function repoPaths(full, ref) {
+    const key = `${full}@${ref}`;
+    if (treeCache.has(key)) return treeCache.get(key);
+    let set = null;
+    try {
+      const t = await gh(`/repos/${full}/git/trees/${encPath(ref)}?recursive=1`);
+      set = new Set(t.tree.filter((e) => e.type === 'blob' || e.type === 'commit').map((e) => e.path));
+    } catch (e) { set = null; }
+    treeCache.set(key, set);
+    return set;
+  }
+
+  async function recommendRepo() {
+    const hint = $('repoHint');
+    const gen = ++recGen;
+    lastRec = null;
+    if (!patches || !repoList.length) { hint.classList.add('hidden'); return; }
+    const { need, fresh } = requiredPaths();
+    if (!need.size) { hint.classList.add('hidden'); return; } // 새 파일만 추가하는 패치는 판단 불가
+    hint.className = 'repo-hint dim';
+    hint.textContent = '패치에 맞는 레포 찾는 중…';
+
+    const cur = $('repoSel').value;
+    const cands = repoList.slice(0, 12);
+    const curRepo = repoList.find((r) => r.full_name === cur);
+    if (curRepo && !cands.includes(curRepo)) cands.unshift(curRepo);
+
+    const scored = [];
+    for (let i = 0; i < cands.length; i += 4) {
+      await Promise.all(cands.slice(i, i + 4).map(async (r) => {
+        const paths = await repoPaths(r.full_name, r.default_branch);
+        if (!paths) return;
+        let hit = 0, clash = 0;
+        for (const p of need) if (paths.has(p)) hit++;
+        for (const p of fresh) if (paths.has(p)) clash++;
+        scored.push({ full: r.full_name, hit, total: need.size, clash, order: repoList.indexOf(r) });
+      }));
+      if (gen !== recGen) return;
+    }
+    scored.sort((a, b) => b.hit - a.hit || a.clash - b.clash || a.order - b.order);
+    const best = scored[0];
+    const curScore = scored.find((s) => s.full === cur);
+    const perfect = (s) => s && s.hit === s.total && s.clash === 0;
+
+    if (best && perfect(best) && !perfect(curScore)) {
+      $('repoSel').value = best.full;
+      ls.set(KEY.repo, best.full);
+      await loadBranches();
+      if (gen !== recGen) return;
+    }
+    lastRec = { best, scored, checked: cands.length };
+    showRecommendation(lastRec);
+  }
+
+  function showRecommendation({ best, scored, checked }) {
+    const hint = $('repoHint');
+    const cur = $('repoSel').value;
+    const curScore = scored.find((s) => s.full === cur);
+    hint.replaceChildren();
+    if (curScore && curScore.hit === curScore.total && curScore.clash === 0) {
+      hint.className = 'repo-hint ok';
+      hint.textContent = `✓ 패치의 파일 ${curScore.total}개가 모두 이 레포에 있어요`;
+    } else if (best && best.hit > 0 && best.full !== cur) {
+      hint.className = 'repo-hint warn';
+      hint.append(el('span', null, `추천: ${best.full} (파일 ${best.hit}/${best.total}개 일치) `));
+      const b = el('button', 'chip', '이 레포로');
+      b.addEventListener('click', async (e) => {
+        e.preventDefault();
+        $('repoSel').value = best.full;
+        ls.set(KEY.repo, best.full);
+        await loadBranches();
+        showRecommendation(lastRec);
+      });
+      hint.append(b);
+    } else if (curScore) {
+      hint.className = 'repo-hint warn';
+      hint.textContent = `⚠ 이 레포에는 패치 파일이 ${curScore.hit}/${curScore.total}개만 있어요 (최근 레포 ${checked}개 확인)`;
+    } else {
+      hint.className = 'repo-hint warn';
+      hint.textContent = `⚠ 최근 레포 ${checked}개 중에 패치 파일이 있는 레포를 못 찾았어요`;
+    }
+  }
   $('branchSel').addEventListener('change', () => ls.set(KEY.branch + $('repoSel').value, $('branchSel').value));
   $('btnReloadRepos').addEventListener('click', (e) => { e.preventDefault(); loadRepos(); });
 
@@ -185,6 +299,7 @@
     }
     renderPreview();
     updatePushBtn();
+    recommendRepo();
   }
 
   $('fileInput').addEventListener('change', async (e) => {
@@ -328,6 +443,7 @@
     busy = true;
     updatePushBtn();
     $('log').replaceChildren();
+    stopDeploy();
     showPatchError('');
     try {
       log('브랜치 확인 중…', 'dim');
@@ -407,6 +523,12 @@
       patches = null;
       $('dropLabel').textContent = '.patch 파일 선택';
       renderPreview();
+      recommendRepo();
+      saveLast({
+        full, branch, before: baseSha, after: parent, count: made.length,
+        subject: made.length ? made[made.length - 1].subject : '', at: Date.now(),
+      });
+      watchDeploy(full, parent);
     } catch (e) {
       log(e.message, 'err');
       log('브랜치는 그대로예요 (아무것도 바뀌지 않았어요).', 'dim');
@@ -416,6 +538,153 @@
     }
   }
   $('btnPush').addEventListener('click', push);
+
+  // ---------- 최근 푸시 되돌리기 ----------
+  const LAST_KEY = 'pp.last';
+  const LAST_TTL = 24 * 60 * 60 * 1000;
+
+  function getLast() {
+    try { return JSON.parse(ls.get(LAST_KEY) || 'null'); } catch (e) { return null; }
+  }
+  function saveLast(v) { ls.set(LAST_KEY, JSON.stringify(v)); renderLast(); }
+
+  function renderLast() {
+    const last = getLast();
+    const sec = $('secLast');
+    if (!last || last.undone || last.dismissed || Date.now() - last.at > LAST_TTL) { sec.classList.add('hidden'); return; }
+    const when = new Date(last.at).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' });
+    $('lastInfo').textContent = `${last.full} @ ${last.branch} · 커밋 ${last.count}개 · ${when}\n${last.subject}`;
+    sec.classList.remove('hidden');
+  }
+
+  $('btnLastClose').addEventListener('click', () => {
+    const last = getLast();
+    if (last) saveLast({ ...last, dismissed: true });
+  });
+
+  $('btnUndo').addEventListener('click', async () => {
+    const last = getLast();
+    if (!last || busy) return;
+    if (!confirm(`${last.full} @ ${last.branch}\n푸시 전(${last.before.slice(0, 7)})으로 되돌릴까요?\n방금 올린 커밋 ${last.count}개가 브랜치에서 빠져요.`)) return;
+    busy = true;
+    updatePushBtn();
+    $('btnUndo').disabled = true;
+    $('log').replaceChildren();
+    stopDeploy();
+    try {
+      const ref = await gh(`/repos/${last.full}/git/ref/heads/${encPath(last.branch)}`);
+      if (ref.object.sha !== last.after) {
+        throw new Error('그 사이에 브랜치에 다른 커밋이 올라와서 되돌리지 않았어요. (덮어쓰면 그 커밋이 사라져요)');
+      }
+      try {
+        await gh(`/repos/${last.full}/git/refs/heads/${encPath(last.branch)}`, { method: 'PATCH', body: { sha: last.before, force: true } });
+      } catch (e) {
+        if (e.status === 422 || e.status === 403) throw new Error(`${e.message}\n브랜치 보호 규칙이 강제 이동을 막고 있을 수 있어요.`);
+        throw e;
+      }
+      saveLast({ ...last, undone: true });
+      log(`↩ ${last.full} @ ${last.branch} 를 ${last.before.slice(0, 7)} 으로 되돌렸어요`, 'ok');
+      watchDeploy(last.full, last.before);
+    } catch (e) {
+      log(e.message, 'err');
+    } finally {
+      busy = false;
+      $('btnUndo').disabled = false;
+      updatePushBtn();
+    }
+  });
+
+  // ---------- 배포(Actions) 상태 ----------
+  let deployGen = 0;
+  function stopDeploy() { deployGen++; $('deploy').classList.add('hidden'); }
+
+  // 토큰에 Actions 권한이 없어도 공개 레포는 익명으로 읽을 수 있음
+  async function ghRead(path) {
+    try { return await gh(path); }
+    catch (e) {
+      if (e.status !== 403 && e.status !== 404) throw e;
+      const res = await fetch('https://api.github.com' + path, { headers: { Accept: 'application/vnd.github+json' }, cache: 'no-store' });
+      if (!res.ok) { const err = new Error(`GitHub ${res.status}`); err.status = res.status; throw err; }
+      return res.json();
+    }
+  }
+
+  async function siteUrl(full) {
+    try {
+      const p = await ghRead(`/repos/${full}/pages`);
+      if (p && p.html_url) return p.html_url;
+    } catch (e) { /* 권한 없음 → 추측 */ }
+    const [owner, repo] = full.split('/');
+    const host = `${owner.toLowerCase()}.github.io`;
+    return repo.toLowerCase() === host ? `https://${host}/` : `https://${host}/${repo}/`;
+  }
+
+  const RUN_STATE = (r) => {
+    if (r.status !== 'completed') return r.status === 'in_progress' ? ['진행 중', 'running'] : ['대기 중', 'running'];
+    switch (r.conclusion) {
+      case 'success': return ['완료', 'ok'];
+      case 'skipped': return ['건너뜀', 'dim'];
+      case 'cancelled': return ['취소됨', 'dim'];
+      default: return ['실패', 'err'];
+    }
+  };
+
+  async function watchDeploy(full, sha) {
+    const gen = ++deployGen;
+    const box = $('deploy');
+    box.classList.remove('hidden');
+    box.replaceChildren(el('div', 'deploy-title', '배포 / Actions'), el('div', 'dim', '워크플로 확인 중…'));
+    const start = Date.now();
+    const site = siteUrl(full);
+    while (gen === deployGen) {
+      let runs;
+      try {
+        runs = (await ghRead(`/repos/${full}/actions/runs?head_sha=${sha}&per_page=10`)).workflow_runs || [];
+      } catch (e) {
+        if (gen !== deployGen) return;
+        box.replaceChildren(el('div', 'deploy-title', '배포 / Actions'),
+          el('div', 'dim', '상태를 볼 수 없어요. 비공개 레포면 토큰에 Actions: Read-only 권한을 추가해 주세요.'));
+        return;
+      }
+      if (gen !== deployGen) return;
+      const list = el('ul', 'runs');
+      for (const r of runs) {
+        const [label, cls] = RUN_STATE(r);
+        const li = el('li', cls);
+        const a = el('a', null, r.name || r.display_title || 'workflow');
+        a.href = r.html_url; a.target = '_blank'; a.rel = 'noopener';
+        li.append(el('span', `dot ${cls}`), a, el('span', 'run-state', label));
+        list.append(li);
+      }
+      const parts = [el('div', 'deploy-title', '배포 / Actions'), list];
+      const done = runs.length && runs.every((r) => r.status === 'completed');
+      const elapsed = Date.now() - start;
+
+      if (!runs.length && elapsed > 45000) {
+        box.replaceChildren(el('div', 'deploy-title', '배포 / Actions'), el('div', 'dim', '이 커밋으로 실행된 워크플로가 없어요. (Pages를 안 쓰는 레포일 수 있어요)'));
+        return;
+      }
+      if (!runs.length) parts.push(el('div', 'dim', '워크플로 시작 기다리는 중…'));
+      if (done) {
+        const failed = runs.some((r) => !['success', 'skipped', 'cancelled'].includes(r.conclusion));
+        const hasPages = runs.some((r) => /pages/i.test(r.name || ''));
+        if (failed) parts.push(el('div', 'err', '✕ 실패한 워크플로가 있어요. 위 링크에서 로그를 확인해 주세요.'));
+        else {
+          parts.push(el('div', 'ok', '✓ 모두 완료'));
+          if (hasPages) {
+            const a = el('a', 'site-link', '사이트 열기 ↗');
+            a.href = await site; a.target = '_blank'; a.rel = 'noopener';
+            parts.push(a);
+          }
+        }
+      } else if (elapsed > 300000) {
+        parts.push(el('div', 'dim', '아직 진행 중이에요. 위 링크에서 이어서 확인해 주세요.'));
+      }
+      box.replaceChildren(...parts);
+      if (done || elapsed > 300000) return;
+      await sleep(runs.length ? 5000 : 7000);
+    }
+  }
 
   // ---------- 설치 버튼 / SW ----------
   let installEvt = null;
@@ -438,6 +707,7 @@
 
   // ---------- 시작 ----------
   (async () => {
+    renderLast();
     await receiveShared();
     if (await checkUser()) await loadRepos();
     updatePushBtn();

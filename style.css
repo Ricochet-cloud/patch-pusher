@@ -125,3 +125,39 @@ details#pasteBox summary { cursor: pointer; color: var(--muted); font-size: 13px
 .log .err { color: var(--red); font-weight: 600; }
 .log .commit { list-style: none; margin-left: -20px; }
 .log .commit a { color: var(--blue); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; text-decoration: none; }
+
+/* --- 최근 푸시 / 되돌리기 --- */
+.last { border-color: var(--accent); }
+.last-row { display: flex; align-items: center; gap: 8px; }
+.last-text { flex: 1; min-width: 0; }
+.last-title { font-weight: 700; font-size: 14px; }
+#lastInfo { white-space: pre-line; word-break: break-word; margin: 2px 0 0; }
+.btn.danger { color: var(--red); border-color: var(--red); background: transparent; flex: none; padding: 7px 12px; }
+.icon-btn.small { width: 32px; height: 32px; font-size: 14px; }
+
+/* --- 레포 추천 --- */
+.repo-hint { margin-top: 8px; font-size: 13px; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.repo-hint.ok { color: var(--accent); }
+.repo-hint.warn { color: var(--amber); }
+.repo-hint.dim { color: var(--muted); }
+.repo-hint .chip { padding: 3px 10px; font-size: 12px; }
+
+/* --- 배포 상태 --- */
+.deploy { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line); font-size: 13px; }
+.deploy-title { font-weight: 700; margin-bottom: 6px; }
+.deploy .dim { color: var(--muted); }
+.deploy .ok { color: var(--accent); font-weight: 700; }
+.deploy .err { color: var(--red); font-weight: 600; }
+.runs { list-style: none; margin: 0 0 8px; padding: 0; }
+.runs li { display: flex; align-items: center; gap: 8px; padding: 4px 0; }
+.runs li a { flex: 1; min-width: 0; color: var(--fg); text-decoration: none; word-break: break-word; }
+.runs .run-state { flex: none; font-size: 12px; color: var(--muted); }
+.dot { flex: none; width: 9px; height: 9px; border-radius: 50%; background: var(--muted); }
+.dot.ok { background: var(--accent); }
+.dot.err { background: var(--red); }
+.dot.running { background: var(--amber); animation: pulse 1s ease-in-out infinite alternate; }
+@keyframes pulse { from { opacity: 1; } to { opacity: .3; } }
+.site-link {
+  display: inline-block; margin-top: 6px; padding: 8px 14px; border-radius: 8px;
+  background: var(--accent); color: var(--accent-fg); font-weight: 700; text-decoration: none;
+}
