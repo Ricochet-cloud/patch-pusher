@@ -53,6 +53,11 @@
     upload: '<path d="M12 20V8M7 13l5-5 5 5M5 4h14"/>',
     pr: '<circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="19" r="2"/><path d="M6 7v10M18 17V9a3 3 0 0 0-3-3h-4M13 3.5L10.5 6 13 8.5"/>',
     trash: '<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/>',
+    book: '<path d="M2 4h6a4 4 0 0 1 4 4v13a3 3 0 0 0-3-3H2z"/><path d="M22 4h-6a4 4 0 0 0-4 4v13a3 3 0 0 1 3-3h7z"/>',
+    back: '<path d="M15 18l-6-6 6-6"/>',
+    search: '<circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/>',
+    bulb: '<path d="M9 18h6M10 21h4"/><path d="M12 3a6 6 0 0 0-4 10.5c.7.7 1 1.5 1 2.5h6c0-1 .3-1.8 1-2.5A6 6 0 0 0 12 3z"/>',
+    phone: '<rect x="7" y="2" width="10" height="20" rx="2"/><path d="M11 18h2"/>',
   };
   function icon(name) {
     const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -1057,7 +1062,7 @@
   async function watchDeploy(full, sha) {
     const gen = ++deployGen;
     const box = $('deploy');
-    const title = () => el('div', 'deploy-title', '배포 / Actions');
+    const title = () => { const d = el('div', 'deploy-title', '배포 / Actions '); d.append(qBtn('actions')); return d; };
     box.classList.remove('hidden');
     box.replaceChildren(title(), el('div', 'dim', '워크플로 확인 중…'));
     const start = Date.now();
@@ -1191,6 +1196,136 @@
     });
     if (ok) { setHist([]); toast('기록을 지웠어요', 'ok'); }
   });
+
+  // ---------- 용어 사전 ----------
+  const G = window.Glossary || { CATEGORIES: [], TERMS: [] };
+  const termById = new Map(G.TERMS.map((t) => [t.id, t]));
+  let glossCat = 'all';
+
+  function qBtn(id) {
+    const b = el('button', 'q', '?');
+    b.dataset.term = id;
+    const t = termById.get(id);
+    b.setAttribute('aria-label', t ? `${t.term} 설명` : '설명');
+    return b;
+  }
+  // 화면 어디서든 ? 버튼 → 그 용어로 열기
+  document.addEventListener('click', (e) => {
+    const q = e.target.closest && e.target.closest('.q[data-term]');
+    if (!q) return;
+    e.preventDefault();
+    e.stopPropagation();
+    openGloss(q.dataset.term);
+  }, true);
+
+  function termCard(t) {
+    const det = el('details', 'term');
+    det.id = `term-${t.id}`;
+    const sum = el('summary');
+    const head = el('div', 'term-head');
+    head.append(el('span', 'term-name', t.term));
+    if (t.aka) head.append(el('span', 'term-aka', t.aka));
+    sum.append(head, el('div', 'term-short', t.short));
+    det.append(sum);
+    const body = el('div', 'term-body');
+    for (const para of t.body || []) body.append(el('p', null, para));
+    if (t.analogy) {
+      const box = el('div', 'term-box analogy');
+      box.append(icon('bulb'), el('div', null, t.analogy));
+      body.append(box);
+    }
+    if (t.app) {
+      const box = el('div', 'term-box inapp');
+      const txt = el('div');
+      txt.append(el('b', null, '이 앱에서는 '), document.createTextNode(t.app));
+      box.append(icon('phone'), txt);
+      body.append(box);
+    }
+    if (t.related && t.related.length) {
+      const rel = el('div', 'term-rel');
+      rel.append(el('span', 'meta', '같이 보기'));
+      for (const id of t.related) {
+        const r = termById.get(id);
+        if (!r) continue;
+        const b = el('button', 'chip ghost', r.term);
+        b.addEventListener('click', () => showTerm(id));
+        rel.append(b);
+      }
+      body.append(rel);
+    }
+    det.append(body);
+    return det;
+  }
+
+  function renderGlossCats() {
+    const box = $('glossCats');
+    box.replaceChildren();
+    for (const c of [{ id: 'all', name: '전체' }, ...G.CATEGORIES]) {
+      const b = el('button', `cat${glossCat === c.id ? ' on' : ''}`, c.name);
+      b.addEventListener('click', () => { glossCat = c.id; $('glossQ').value = ''; renderGlossCats(); renderGlossList(); $('glossList').scrollTop = 0; });
+      box.append(b);
+    }
+  }
+
+  function renderGlossList() {
+    const list = $('glossList');
+    list.replaceChildren();
+    const q = $('glossQ').value.trim().toLowerCase();
+    if (q) {
+      const hits = G.TERMS.filter((t) =>
+        [t.term, t.aka, t.short, ...(t.body || []), t.analogy, t.app].filter(Boolean).join(' ').toLowerCase().includes(q));
+      list.append(el('div', 'gloss-count', hits.length ? `"${$('glossQ').value.trim()}" 검색 결과 ${hits.length}개` : `"${$('glossQ').value.trim()}"에 해당하는 용어가 없어요`));
+      // 이름에 들어간 것 먼저
+      hits.sort((a, b) => (b.term.toLowerCase().includes(q) ? 1 : 0) - (a.term.toLowerCase().includes(q) ? 1 : 0));
+      for (const t of hits) list.append(termCard(t));
+      return;
+    }
+    for (const c of G.CATEGORIES) {
+      if (glossCat !== 'all' && glossCat !== c.id) continue;
+      list.append(el('h3', 'gloss-sec', c.name));
+      for (const t of G.TERMS.filter((x) => x.cat === c.id)) list.append(termCard(t));
+    }
+  }
+
+  function showTerm(id) {
+    if (!termById.has(id)) return;
+    glossCat = 'all';
+    $('glossQ').value = '';
+    renderGlossCats();
+    renderGlossList();
+    const det = $(`term-${id}`);
+    det.open = true;
+    det.classList.add('flash');
+    setTimeout(() => det.classList.remove('flash'), 1400);
+    requestAnimationFrame(() => det.scrollIntoView({ block: 'start', behavior: 'smooth' }));
+  }
+
+  function openGloss(id) {
+    const g = $('gloss');
+    if (g.classList.contains('hidden')) {
+      g.classList.remove('hidden');
+      document.body.classList.add('noscroll');
+      requestAnimationFrame(() => g.classList.add('open'));
+      try { history.pushState({ gloss: true }, ''); } catch (e) { /* ignore */ }
+      if (!id) { glossCat = 'all'; $('glossQ').value = ''; renderGlossCats(); renderGlossList(); $('glossList').scrollTop = 0; }
+    }
+    if (id) showTerm(id);
+  }
+  function hideGloss() {
+    const g = $('gloss');
+    g.classList.remove('open');
+    document.body.classList.remove('noscroll');
+    setTimeout(() => g.classList.add('hidden'), 200);
+  }
+  function closeGloss() {
+    if (history.state && history.state.gloss) history.back(); // 안드로이드 뒤로가기와 같은 경로
+    else hideGloss();
+  }
+  window.addEventListener('popstate', () => { if (!$('gloss').classList.contains('hidden')) hideGloss(); });
+  $('btnGloss').addEventListener('click', () => openGloss());
+  $('glossClose').addEventListener('click', closeGloss);
+  $('glossQ').addEventListener('input', () => { if ($('glossQ').value) { glossCat = 'all'; renderGlossCats(); } renderGlossList(); });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('gloss').classList.contains('hidden') && !sheetResolve) closeGloss(); });
 
   // ---------- 설치 버튼 / SW ----------
   let installEvt = null;

@@ -1,7 +1,7 @@
 /* Patch Pusher — service worker (오프라인 셸 + 안드로이드 공유 대상) */
-const SHELL_CACHE = 'pp-shell-v5';
+const SHELL_CACHE = 'pp-shell-v6';
 const SHARE_CACHE = 'pp-share';
-const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'patchlib.js', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png'];
+const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'patchlib.js', 'glossary.js', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png'];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(SHELL_CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));

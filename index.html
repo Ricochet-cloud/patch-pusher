@@ -17,6 +17,7 @@
     <div class="brand"><img src="icons/icon-192.png" alt=""><span>Patch Pusher</span></div>
     <div class="top-actions">
       <button id="btnInstall" class="chip hidden"><span data-icon="download"></span>설치</button>
+      <button id="btnGloss" class="icon-btn" aria-label="용어 사전"><span data-icon="book"></span></button>
       <button id="btnHistory" class="icon-btn" aria-label="푸시 기록"><span data-icon="clock"></span></button>
       <button id="btnSettings" class="icon-btn" aria-label="설정"><span data-icon="settings"></span></button>
     </div>
@@ -29,7 +30,7 @@
       <div class="last-row">
         <span class="last-icon" data-icon="upload"></span>
         <div class="last-text">
-          <div class="last-title">최근 푸시</div>
+          <div class="last-title">최근 푸시 <button class="q" data-term="undo" aria-label="되돌리기 설명">?</button></div>
           <div id="lastInfo" class="meta"></div>
         </div>
         <button id="btnUndo" class="btn danger small"><span data-icon="undo"></span><span id="btnUndoLabel">되돌리기</span></button>
@@ -39,7 +40,7 @@
 
     <section id="secHistory" class="card hidden">
       <div class="card-head">
-        <h2><span class="h-icon" data-icon="clock"></span>푸시 기록</h2>
+        <h2><span class="h-icon" data-icon="clock"></span>푸시 기록 <button class="q" data-term="history" aria-label="푸시 기록 설명">?</button></h2>
         <button id="btnHistClear" class="chip ghost"><span data-icon="trash"></span>기록 지우기</button>
       </div>
       <ul id="histList" class="hist"></ul>
@@ -47,7 +48,7 @@
 
     <section id="secSettings" class="card hidden">
       <div class="card-head">
-        <h2><span class="h-icon" data-icon="settings"></span>GitHub 토큰</h2>
+        <h2><span class="h-icon" data-icon="settings"></span>GitHub 토큰 <button class="q" data-term="token" aria-label="토큰이 뭐예요?">?</button></h2>
       </div>
       <p class="hint">Fine-grained 토큰 → Repository permissions의 <b>Contents: Read and write</b>. 토큰은 이 기기에만 저장돼요.</p>
       <input id="token" type="password" autocomplete="off" spellcheck="false" placeholder="github_pat_…">
@@ -62,7 +63,7 @@
     </section>
 
     <section id="secPatch" class="card">
-      <h2><span class="step">1</span>패치</h2>
+      <h2><span class="step">1</span>패치 <button class="q" data-term="patch" aria-label="패치가 뭐예요?">?</button></h2>
       <div id="pickEmpty">
         <label class="drop" id="drop">
           <input id="fileInput" type="file" accept=".patch,.diff,.txt,text/*" multiple>
@@ -89,7 +90,7 @@
     </section>
 
     <section id="secTarget" class="card">
-      <h2><span class="step">2</span>푸시할 곳</h2>
+      <h2><span class="step">2</span>푸시할 곳 <button class="q" data-term="repo" aria-label="레포가 뭐예요?">?</button></h2>
       <div id="targetSummary" class="summary-row hidden">
         <span class="sr-icon" data-icon="repo"></span>
         <div class="sr-text">
@@ -111,6 +112,7 @@
           <input type="checkbox" id="prMode">
           <span class="switch"></span>
           <span>새 브랜치에 올리고 PR 만들기</span>
+          <button class="q" data-term="pr" aria-label="PR이 뭐예요?">?</button>
         </label>
         <div id="prFields" class="hidden">
           <label class="field"><span>새 브랜치 이름</span>
@@ -125,7 +127,7 @@
     </section>
 
     <section id="secPreview" class="card hidden">
-      <h2><span class="step">3</span>미리보기</h2>
+      <h2><span class="step">3</span>미리보기 <button class="q" data-term="badges" aria-label="A M D R 표시 설명">?</button></h2>
       <label class="field hidden" id="msgField"><span>커밋 메시지 <small>(일반 diff라서 직접 입력)</small></span>
         <input id="commitMsg" type="text" placeholder="예: 버그 수정">
       </label>
@@ -134,6 +136,7 @@
     </section>
 
     <section id="secResult" class="card hidden">
+      <div class="result-top"><button class="q" data-term="steps" aria-label="진행 단계 설명">?</button></div>
       <ol id="steps" class="steps"></ol>
       <div id="stepDetail" class="step-detail"></div>
       <div id="resultBody"></div>
@@ -151,6 +154,19 @@
 
   <div id="toasts" class="toasts" aria-live="polite"></div>
 
+  <div id="gloss" class="gloss hidden" role="dialog" aria-modal="true" aria-labelledby="glossTitle">
+    <div class="gloss-top">
+      <button id="glossClose" class="icon-btn" aria-label="닫기"><span data-icon="back"></span></button>
+      <h2 id="glossTitle">용어 사전</h2>
+    </div>
+    <div class="gloss-search">
+      <span data-icon="search"></span>
+      <input id="glossQ" type="search" placeholder="찾을 단어 (예: PR, 브랜치, 403)" autocomplete="off">
+    </div>
+    <div id="glossCats" class="gloss-cats"></div>
+    <div id="glossList" class="gloss-list"></div>
+  </div>
+
   <div id="sheet" class="sheet-wrap hidden">
     <div class="sheet-backdrop" id="sheetBackdrop"></div>
     <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="sheetTitle">
@@ -165,6 +181,7 @@
   </div>
 
   <script src="patchlib.js"></script>
+  <script src="glossary.js"></script>
   <script src="app.js"></script>
 </body>
 </html>
