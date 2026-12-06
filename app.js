@@ -59,6 +59,8 @@
     bulb: '<path d="M9 18h6M10 21h4"/><path d="M12 3a6 6 0 0 0-4 10.5c.7.7 1 1.5 1 2.5h6c0-1 .3-1.8 1-2.5A6 6 0 0 0 12 3z"/>',
     phone: '<rect x="7" y="2" width="10" height="20" rx="2"/><path d="M11 18h2"/>',
     copy: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h8"/>',
+    monitor: '<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/>',
+    github: '<path d="M9 19c-4.3 1.4-4.3-2.5-6-3m12 5v-3.5c0-1 .1-1.4-.5-2 2.8-.3 5.5-1.4 5.5-6a4.6 4.6 0 0 0-1.3-3.2 4.2 4.2 0 0 0-.1-3.2s-1.1-.3-3.5 1.3a12.3 12.3 0 0 0-6.2 0C6.5 2.8 5.4 3.1 5.4 3.1a4.2 4.2 0 0 0-.1 3.2A4.6 4.6 0 0 0 4 9.5c0 4.6 2.7 5.7 5.5 6-.6.6-.6 1.2-.5 2V21"/>',
     clipboard: '<rect x="6" y="4" width="12" height="17" rx="2"/><path d="M9 4V3h6v1M9 11h6M9 15h4"/>',
     wifiOff: '<path d="M2 8.5a15 15 0 0 1 4-2.4M10 5.1A15 15 0 0 1 22 8.5M5 12.5a10 10 0 0 1 5.5-2.4M15.5 10.6a10 10 0 0 1 3.5 1.9M8.5 16a5 5 0 0 1 7 0M12 20h.01M3 3l18 18"/>',
   };
@@ -245,7 +247,7 @@
       try {
         repos = (await fetchAll('/user/repos?sort=pushed'))
           .filter((r) => !r.permissions || r.permissions.push)
-          .map((r) => ({ full_name: r.full_name, default_branch: r.default_branch }));
+          .map((r) => ({ full_name: r.full_name, default_branch: r.default_branch, pushed_at: r.pushed_at }));
         ls.set('pp.repoCache', JSON.stringify(repos));
       } catch (e) {
         const cached = JSON.parse(ls.get('pp.repoCache') || 'null');
@@ -1007,7 +1009,7 @@
       };
       resultFor = parent;
       saveLast(record);
-      addHist({ ...record, subjects: made.map((m) => m.subject) });
+      addHist({ ...record, subjects: made.map((m) => m.subject), shas: made.map((m) => m.sha) });
 
       const body = [resultHead('ok',
         (fromQueue ? '대기열 → ' : '') + (prMode ? (prUrl ? `PR #${prNumber}을 만들었어요` : '새 브랜치에 올렸어요') : '푸시 완료'),
@@ -1493,7 +1495,149 @@
       list.append(li);
     }
   }
-  $('btnHistory').addEventListener('click', () => { if (togglePanel('secHistory')) renderHist(); });
+  // ---------- GitHub 전체 내역 (PC 등 다른 곳에서 올린 것 포함) ----------
+  let histTab = 'local';
+  let remoteFilter = 'all';
+  let remoteCache = null;
+  let remoteGen = 0;
+  const REMOTE_DAYS = 14;
+
+  function phoneShas() {
+    const set = new Set();
+    for (const x of getHist()) {
+      for (const s of x.shas || []) set.add(s);
+      if (x.after) set.add(x.after);
+    }
+    return set;
+  }
+  function dayLabel(d) {
+    const today = new Date(); today.setHours(0, 0, 0, 0);
+    const day = new Date(d); day.setHours(0, 0, 0, 0);
+    const diff = Math.round((today - day) / 86400000);
+    if (diff === 0) return '오늘';
+    if (diff === 1) return '어제';
+    const w = '일월화수목금토'[day.getDay()];
+    return `${day.getMonth() + 1}월 ${day.getDate()}일 (${w})`;
+  }
+
+  function setHistTab(tab) {
+    histTab = tab;
+    for (const b of document.querySelectorAll('#secHistory .tab')) b.classList.toggle('on', b.dataset.tab === tab);
+    $('histList').classList.toggle('hidden', tab !== 'local');
+    $('histRemote').classList.toggle('hidden', tab !== 'remote');
+    $('btnHistClear').classList.toggle('hidden', tab !== 'local');
+    $('btnRemoteRefresh').classList.toggle('hidden', tab !== 'remote');
+    if (tab === 'remote') loadRemote(false);
+    else renderHist();
+  }
+  for (const b of document.querySelectorAll('#secHistory .tab')) b.addEventListener('click', () => setHistTab(b.dataset.tab));
+  for (const b of document.querySelectorAll('#remoteFilter button')) {
+    b.addEventListener('click', () => {
+      remoteFilter = b.dataset.f;
+      for (const x of document.querySelectorAll('#remoteFilter button')) x.classList.toggle('on', x === b);
+      renderRemote();
+    });
+  }
+  $('btnRemoteRefresh').addEventListener('click', () => loadRemote(true));
+
+  async function loadRemote(force) {
+    const body = $('remoteBody');
+    if (!token) { body.replaceChildren(el('p', 'meta empty', 'GitHub 토큰을 먼저 넣어 주세요.')); return; }
+    if (remoteCache && !force && Date.now() - remoteCache.at < 2 * 60 * 1000) { renderRemote(); return; }
+    const gen = ++remoteGen;
+    const loading = el('div', 'remote-loading');
+    loading.append(el('span', 'spinner'), el('span', null, '최근 푸시를 모으는 중…'));
+    body.replaceChildren(loading);
+    $('btnRemoteRefresh').classList.add('spin');
+    const since = new Date(Date.now() - REMOTE_DAYS * 86400000);
+    try {
+      if (!repoList.length) await loadRepos();
+      const repos = repoList
+        .filter((r) => !r.pushed_at || new Date(r.pushed_at) >= since)
+        .slice(0, 15);
+      const items = [];
+      let failed = 0;
+      for (let i = 0; i < repos.length; i += 5) {
+        await Promise.all(repos.slice(i, i + 5).map(async (r) => {
+          try {
+            const cs = await gh(`/repos/${r.full_name}/commits?per_page=20&since=${since.toISOString()}`);
+            for (const c of cs) {
+              items.push({
+                repo: r.full_name,
+                branch: r.default_branch,
+                sha: c.sha,
+                subject: (c.commit.message || '').split('\n')[0],
+                author: (c.commit.author && c.commit.author.name) || (c.author && c.author.login) || '',
+                date: (c.commit.committer && c.commit.committer.date) || (c.commit.author && c.commit.author.date),
+                url: c.html_url,
+              });
+            }
+          } catch (e) {
+            if (e.offline) throw e;
+            if (e.status !== 409) failed++; // 409 = 빈 레포
+          }
+        }));
+        if (gen !== remoteGen) return;
+      }
+      items.sort((a, b) => new Date(b.date) - new Date(a.date));
+      remoteCache = { at: Date.now(), items: items.slice(0, 80), repos: repos.length, failed };
+      renderRemote();
+    } catch (e) {
+      if (gen !== remoteGen) return;
+      body.replaceChildren(el('p', 'meta empty', e.offline ? '오프라인이에요. 연결되면 새로고침을 눌러 주세요.' : e.message));
+    } finally {
+      if (gen === remoteGen) $('btnRemoteRefresh').classList.remove('spin');
+    }
+  }
+
+  function renderRemote() {
+    const body = $('remoteBody');
+    if (!remoteCache) return;
+    const mine = phoneShas();
+    const all = remoteCache.items.map((x) => ({ ...x, phone: mine.has(x.sha) }));
+    const list = all.filter((x) => remoteFilter === 'all' || (remoteFilter === 'phone' ? x.phone : !x.phone));
+    const nPhone = all.filter((x) => x.phone).length;
+    const parts = [el('p', 'remote-sum',
+      `최근 ${REMOTE_DAYS}일 · 레포 ${remoteCache.repos}개 · 커밋 ${all.length}개 (📱 ${nPhone} · 💻 ${all.length - nPhone})` +
+      (remoteCache.failed ? ` · ${remoteCache.failed}개 레포는 못 읽었어요` : ''))];
+    if (!list.length) {
+      parts.push(el('p', 'meta empty', all.length ? '이 조건에 맞는 커밋이 없어요.' : `최근 ${REMOTE_DAYS}일 동안 올라온 커밋이 없어요.`));
+      body.replaceChildren(...parts);
+      return;
+    }
+    let curDay = '';
+    let ul = null;
+    for (const x of list) {
+      const dl = dayLabel(x.date);
+      if (dl !== curDay) {
+        curDay = dl;
+        parts.push(el('h3', 'day', dl));
+        ul = el('ul', 'timeline');
+        parts.push(ul);
+      }
+      const li = el('li', x.phone ? 'from-phone' : 'from-other');
+      const src = el('span', `src ${x.phone ? 'phone' : 'other'}`);
+      src.title = x.phone ? '이 폰(Patch Pusher)에서 올림' : 'PC나 다른 곳에서 올림';
+      src.append(icon(x.phone ? 'phone' : 'monitor'));
+      const main = el('div', 'tl-main');
+      const a = link('tl-subject', x.subject || '(메시지 없음)', x.url);
+      const d = new Date(x.date);
+      const meta = el('div', 'tl-meta');
+      meta.append(
+        el('span', 'tl-repo', x.repo.split('/')[1]),
+        el('span', null, `${p2(d.getHours())}:${p2(d.getMinutes())}`),
+        el('span', null, x.author),
+        el('code', null, x.sha.slice(0, 7)),
+      );
+      main.append(a, meta);
+      li.append(src, main);
+      ul.append(li);
+    }
+    parts.push(el('p', 'meta remote-note', '각 레포의 기본 브랜치 기준이에요. 📱 표시는 이 폰의 Patch Pusher로 올린 커밋이에요.'));
+    body.replaceChildren(...parts);
+  }
+
+  $('btnHistory').addEventListener('click', () => { if (togglePanel('secHistory')) setHistTab(histTab); });
   $('btnHistClear').addEventListener('click', async () => {
     const ok = await sheetConfirm({
       title: '푸시 기록을 지울까요?',

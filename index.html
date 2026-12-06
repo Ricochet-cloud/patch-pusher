@@ -52,8 +52,21 @@
       <div class="card-head">
         <h2><span class="h-icon" data-icon="clock"></span>푸시 기록 <button class="q" data-term="history" aria-label="푸시 기록 설명">?</button></h2>
         <button id="btnHistClear" class="chip ghost"><span data-icon="trash"></span>기록 지우기</button>
+        <button id="btnRemoteRefresh" class="icon-btn small hidden" aria-label="새로고침"><span data-icon="refresh"></span></button>
+      </div>
+      <div class="tabs" role="tablist">
+        <button class="tab on" data-tab="local" role="tab"><span data-icon="phone"></span>이 폰에서</button>
+        <button class="tab" data-tab="remote" role="tab"><span data-icon="github"></span>GitHub 전체</button>
       </div>
       <ul id="histList" class="hist"></ul>
+      <div id="histRemote" class="remote hidden">
+        <div id="remoteFilter" class="seg">
+          <button class="on" data-f="all">전체</button>
+          <button data-f="phone"><span data-icon="phone"></span>이 폰</button>
+          <button data-f="other"><span data-icon="monitor"></span>PC·기타</button>
+        </div>
+        <div id="remoteBody"></div>
+      </div>
     </section>
 
     <section id="secSettings" class="card hidden">
