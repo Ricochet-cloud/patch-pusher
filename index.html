@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' https://api.github.com; img-src 'self' data:; style-src 'self'; script-src 'self'; manifest-src 'self'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' https://api.github.com https://firebase.googleapis.com https://firebaserules.googleapis.com; img-src 'self' data:; style-src 'self'; script-src 'self'; manifest-src 'self'">
   <meta name="theme-color" content="#f6f8fa" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#0d1117" media="(prefers-color-scheme: dark)">
   <link rel="manifest" href="manifest.webmanifest">
@@ -17,6 +17,7 @@
     <div class="brand"><img src="icons/icon-192.png" alt=""><span>Patch Pusher</span></div>
     <div class="top-actions">
       <button id="btnInstall" class="chip hidden"><span data-icon="download"></span>설치</button>
+      <button id="btnRules" class="icon-btn" aria-label="Firebase 규칙"><span data-icon="shield"></span></button>
       <button id="btnGloss" class="icon-btn" aria-label="용어 사전"><span data-icon="book"></span></button>
       <button id="btnHistory" class="icon-btn" aria-label="푸시 기록"><span data-icon="clock"></span></button>
       <button id="btnSettings" class="icon-btn" aria-label="설정"><span data-icon="settings"></span></button>
@@ -218,6 +219,88 @@
     <div id="glossList" class="gloss-list"></div>
   </div>
 
+  <div id="rules" class="gloss rules hidden" role="dialog" aria-modal="true" aria-labelledby="rulesTitle">
+    <div class="gloss-top">
+      <button id="rulesClose" class="icon-btn" aria-label="닫기"><span data-icon="back"></span></button>
+      <h2 id="rulesTitle">Firebase 규칙</h2>
+      <button class="q" data-term="fb-rules" aria-label="Firebase 규칙이 뭐예요?">?</button>
+      <span class="r-space"></span>
+      <button id="btnRulesConf" class="icon-btn" aria-label="연결 설정"><span data-icon="settings"></span></button>
+      <button id="btnRulesLogout" class="icon-btn" aria-label="구글 로그아웃"><span data-icon="logout"></span></button>
+    </div>
+    <div class="gloss-list r-body">
+      <section id="rulesSetup" class="card hidden">
+        <h2>구글 연결 <button class="q" data-term="oauth-client" aria-label="클라이언트 ID가 뭐예요?">?</button></h2>
+        <p class="hint">처음 한 번만 하면 돼요. 이미 쓰는 Firebase 프로젝트 하나에서 만들면 돼요.</p>
+        <ol class="r-steps">
+          <li>두 API를 켜요: <a href="https://console.cloud.google.com/apis/library/firebaserules.googleapis.com" target="_blank" rel="noopener">Firebase Rules API</a>, <a href="https://console.cloud.google.com/apis/library/firebase.googleapis.com" target="_blank" rel="noopener">Firebase Management API</a></li>
+          <li><a href="https://console.cloud.google.com/auth/audience" target="_blank" rel="noopener">대상</a>을 외부로 두고, 테스트 사용자에 내 구글 계정을 넣어요.</li>
+          <li><a href="https://console.cloud.google.com/auth/clients" target="_blank" rel="noopener">클라이언트</a>를 웹 애플리케이션으로 만들고, 승인된 리디렉션 URI에 아래 주소를 넣어요.
+            <div class="guide-url"><code id="rulesRedirect"></code><button id="btnRulesCopy" class="btn small"><span data-icon="copy"></span>복사</button></div>
+          </li>
+          <li>나온 클라이언트 ID를 붙여 넣어요. 보안 비밀번호(secret)는 넣지 않아요.</li>
+        </ol>
+        <label class="field"><span>클라이언트 ID</span>
+          <input id="rulesClient" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="1234-abcd.apps.googleusercontent.com">
+        </label>
+        <button id="btnRulesClient" class="btn primary wide r-gap">저장</button>
+      </section>
+
+      <section id="rulesLogin" class="card hidden">
+        <h2>구글 로그인</h2>
+        <p class="hint">Firebase 프로젝트를 관리하는 구글 계정으로 로그인해요. 약 1시간 뒤나 앱을 닫으면 다시 로그인해야 해요.</p>
+        <button id="btnRulesLogin" class="btn primary wide">구글로 로그인</button>
+      </section>
+
+      <section id="rulesPick" class="card hidden">
+        <label class="field"><span>프로젝트</span>
+          <div class="row">
+            <select id="rulesProject"></select>
+            <button id="btnRulesReload" class="icon-btn" aria-label="규칙 새로고침"><span data-icon="refresh"></span></button>
+          </div>
+        </label>
+        <label class="field"><span>대상</span><select id="rulesTarget"></select></label>
+        <p id="rulesMeta" class="hint"></p>
+      </section>
+
+      <div id="rulesError" class="error hidden" role="alert"></div>
+
+      <section id="rulesMain" class="card hidden">
+        <div class="tabs r-tabs">
+          <button class="tab on" data-rtab="edit">편집</button>
+          <button class="tab" data-rtab="cols">컬렉션별</button>
+          <button class="tab" data-rtab="vers">이전 버전</button>
+        </div>
+        <div id="rulesEdit">
+          <div class="r-editor">
+            <pre id="rulesLines" aria-hidden="true"></pre>
+            <textarea id="rulesText" wrap="off" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off" aria-label="규칙 내용"></textarea>
+          </div>
+          <div id="rulesIssues"></div>
+          <button id="btnRulesReset" class="btn small ghost r-gap"><span data-icon="undo"></span>수정 취소</button>
+        </div>
+        <div id="rulesCols" class="hidden">
+          <ul id="rulesColList" class="r-list"></ul>
+          <h3 class="r-sub">규칙 추가</h3>
+          <label class="field"><span id="rulesColLabel">컬렉션 이름</span>
+            <input id="rulesColName" type="text" autocomplete="off" autocapitalize="off" spellcheck="false">
+          </label>
+          <label class="field"><span>누가 쓸 수 있나요?</span><select id="rulesPreset"></select></label>
+          <button id="btnRulesAdd" class="btn wide r-gap">편집기에 넣기</button>
+        </div>
+        <div id="rulesVers" class="hidden"><ul id="rulesVerList" class="r-list"></ul></div>
+      </section>
+    </div>
+    <div id="rulesBar" class="r-bar hidden">
+      <div class="bar-info">
+        <div id="rulesBarTitle" class="bar-title"></div>
+        <div id="rulesBarSub" class="bar-sub"></div>
+      </div>
+      <button id="btnRulesTest" class="btn">검사</button>
+      <button id="btnRulesDeploy" class="btn primary">배포</button>
+    </div>
+  </div>
+
   <div id="sheet" class="sheet-wrap hidden">
     <div class="sheet-backdrop" id="sheetBackdrop"></div>
     <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="sheetTitle">
@@ -234,5 +317,6 @@
   <script src="patchlib.js"></script>
   <script src="glossary.js"></script>
   <script src="app.js"></script>
+  <script src="rules.js"></script>
 </body>
 </html>

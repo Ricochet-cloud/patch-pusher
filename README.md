@@ -10,6 +10,14 @@
 - 레포 자동 추천, 새 브랜치+PR, 커밋 메시지 수정, 되돌리기, 배포 상태, 푸시 기록, 토큰 만료 알림
 - 미지원: 바이너리 내용이 빠진 diff(`Binary files ... differ`), 서브모듈
 
+## Firebase 규칙
+위쪽 방패 버튼 → Firestore·Storage 보안 규칙을 불러와서 수정·검사·배포·되돌리기.
+
+- 처음 한 번: 구글 클라우드에서 Firebase Rules API와 Firebase Management API를 켜고, OAuth 웹 클라이언트를 만들어 클라이언트 ID를 앱에 넣음 (순서는 앱 화면에 있음)
+- 배포 전에 문법 검사와 바뀐 줄 확인, 다른 곳에서 바뀐 규칙이면 경고
+- 구글 토큰은 sessionStorage에만 저장 (약 1시간). 서비스 계정 키와 client secret은 쓰지 않음
+- 미지원: Realtime Database 규칙
+
 ## 토큰
 GitHub → Settings → Developer settings → Fine-grained tokens →
 Repository access(원하는 레포) + Permissions의 **Contents: Read and write**.

@@ -62,6 +62,8 @@
     monitor: '<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/>',
     github: '<path d="M9 19c-4.3 1.4-4.3-2.5-6-3m12 5v-3.5c0-1 .1-1.4-.5-2 2.8-.3 5.5-1.4 5.5-6a4.6 4.6 0 0 0-1.3-3.2 4.2 4.2 0 0 0-.1-3.2s-1.1-.3-3.5 1.3a12.3 12.3 0 0 0-6.2 0C6.5 2.8 5.4 3.1 5.4 3.1a4.2 4.2 0 0 0-.1 3.2A4.6 4.6 0 0 0 4 9.5c0 4.6 2.7 5.7 5.5 6-.6.6-.6 1.2-.5 2V21"/>',
     clipboard: '<rect x="6" y="4" width="12" height="17" rx="2"/><path d="M9 4V3h6v1M9 11h6M9 15h4"/>',
+    shield: '<path d="M12 3l7 3v5c0 4.6-2.9 8.2-7 10-4.1-1.8-7-5.4-7-10V6z"/><path d="M9 12l2 2 4-4"/>',
+    logout: '<path d="M10 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h4M15 8l4 4-4 4M19 12H9"/>',
     wifiOff: '<path d="M2 8.5a15 15 0 0 1 4-2.4M10 5.1A15 15 0 0 1 22 8.5M5 12.5a10 10 0 0 1 5.5-2.4M15.5 10.6a10 10 0 0 1 3.5 1.9M8.5 16a5 5 0 0 1 7 0M12 20h.01M3 3l18 18"/>',
   };
   function icon(name) {
@@ -112,6 +114,9 @@
   $('sheetBackdrop').addEventListener('click', () => closeSheet(false));
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && sheetResolve) closeSheet(false); });
   const kv = (k, v) => { const r = el('div', 'kv'); r.append(el('span', 'k', k), el('span', 'v', v)); return r; };
+
+  // 규칙 화면(rules.js)에서 같이 쓰는 도구 — GitHub 토큰은 넘기지 않음
+  window.PP = { $, el, icon, link, placeholder, toast, sheetConfirm, kv, ls };
 
   let token = ls.get(KEY.token) || '';
   let patches = null;
