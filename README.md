@@ -14,6 +14,8 @@
 위쪽 방패 버튼 → Firestore·Storage 보안 규칙을 불러와서 수정·검사·배포·되돌리기.
 
 - 처음 한 번: 구글 클라우드에서 Firebase Rules API와 Firebase Management API를 켜고, OAuth 웹 클라이언트를 만들어 클라이언트 ID를 앱에 넣음 (순서는 앱 화면에 있음)
+- 파일로 바꾸기·붙여넣기: 규칙 전체면 통째로 교체, `match` 블록이나 함수 몇 개면 같은 자리만 교체 (없으면 추가)
+- 컬렉션별 탭에서 하나만 열어 수정·복사·삭제
 - 배포 전에 문법 검사와 바뀐 줄 확인, 다른 곳에서 바뀐 규칙이면 경고
 - 구글 토큰은 sessionStorage에만 저장 (약 1시간). 서비스 계정 키와 client secret은 쓰지 않음
 - 미지원: Realtime Database 규칙

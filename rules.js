@@ -136,7 +136,139 @@
     return { text, at: head.length + gap.length };
   }
 
-  const Lib = { parse, lint, lineDiff, insertBlock, PRESETS };
+  // ---------- 붙여넣은 조각 합치기 ----------
+  const norm = (path) => path.replace(/\{\w+(=\*\*)?\}/g, '{$1}'); // 변수 이름만 다른 경로는 같은 곳
+  const serviceOf = (src) => { const m = mask(src).match(/\bservice\s+([\w.]+)\s*\{/); return m ? m[1] : null; };
+
+  function balanced(src) {
+    const pair = { '}': '{', ')': '(', ']': '[' };
+    const st = [];
+    for (const c of mask(src)) {
+      if ('{(['.includes(c)) st.push(c);
+      else if (pair[c] && st.pop() !== pair[c]) return false;
+    }
+    return !st.length;
+  }
+
+  // 바로 위에 붙은 // 주석 줄까지 포함한 시작 위치
+  function commentStart(src, start) {
+    let at = src.lastIndexOf('\n', start - 1) + 1;
+    if (src.slice(at, start).trim()) return start;
+    let first = start;
+    while (at > 0) {
+      const prev = src.lastIndexOf('\n', at - 2) + 1;
+      const line = src.slice(prev, at - 1);
+      if (!/^\s*\/\//.test(line)) break;
+      first = prev + line.search(/\S/);
+      at = prev;
+    }
+    return first;
+  }
+
+  // 들여쓰기를 없앰 (복사할 때 첫 줄 앞 공백은 자주 잘려서, 닫는 괄호 줄을 기준으로 함)
+  function dedent(code) {
+    const lines = code.replace(/\r/g, '').split('\n');
+    const base = lines[lines.length - 1].match(/^[ \t]*/)[0].length;
+    return lines.map((l, i) => (i ? l.replace(new RegExp(`^[ \\t]{0,${base}}`), '') : l.trimStart())).join('\n');
+  }
+  const indent = (code, pad) => code.split('\n').map((l, i) => (i && l ? pad + l : l)).join('\n');
+  function padAt(src, at) {
+    const lead = src.slice(src.lastIndexOf('\n', at - 1) + 1, at);
+    return /^[ \t]*$/.test(lead) ? lead : '';
+  }
+
+  // 최상위 match 블록과 (match 안이 아닌) 함수 목록
+  function items(src) {
+    const m = mask(src);
+    const blocks = parse(src);
+    const inner = blocks.filter((b) => !b.isRoot);
+    const out = inner.filter((b) => !inner.some((p) => p !== b && p.open < b.start && p.end >= b.end))
+      .map((b) => ({ kind: 'match', key: norm(b.short), label: b.short, start: b.start, end: b.end + 1 }));
+    const re = /\bfunction\s+(\w+)\s*\([^)]*\)\s*\{/g;
+    let r;
+    while ((r = re.exec(m))) {
+      if (inner.some((b) => b.open < r.index && b.end > r.index)) continue;
+      let depth = 0, end = -1;
+      for (let i = r.index + r[0].length - 1; i < m.length; i++) {
+        if (m[i] === '{') depth++;
+        else if (m[i] === '}' && --depth === 0) { end = i + 1; break; }
+      }
+      if (end > 0) out.push({ kind: 'function', key: `${r[1]}()`, label: `${r[1]}()`, start: r.index, end });
+    }
+    return out.sort((a, b) => a.start - b.start);
+  }
+
+  function lostPaths(before, after) {
+    const have = new Set(parse(after).map((b) => norm(b.short)));
+    return [...new Set(parse(before).filter((b) => !b.isRoot && !have.has(norm(b.short))).map((b) => b.short))];
+  }
+
+  // 같은 경로·함수는 교체, 없으면 추가. 나머지는 그대로 둠
+  function merge(src, piece) {
+    const groups = new Map();
+    for (const it of items(piece)) {
+      const from = commentStart(piece, it.start);
+      const g = groups.get(it.key) || { kind: it.kind, label: it.label, codes: [], commented: false };
+      g.codes.push(dedent(piece.slice(from, it.end)));
+      if (from !== it.start) g.commented = true;
+      groups.set(it.key, g);
+    }
+    let text = src;
+    const replaced = [], added = [], same = [];
+    for (const [key, g] of groups) {
+      const old = items(text).filter((x) => x.key === key);
+      const code = g.codes.join('\n\n');
+      const before = text;
+      if (old.length) {
+        // 뒤에서부터 고쳐야 앞쪽 위치가 안 밀림. 중복 블록은 하나만 남김
+        for (let i = old.length - 1; i >= 0; i--) {
+          if (i) { text = removeRange(text, commentStart(text, old[i].start), old[i].end); continue; }
+          const from = g.commented ? commentStart(text, old[0].start) : old[0].start;
+          text = text.slice(0, from) + indent(code, padAt(text, from)) + text.slice(old[0].end);
+        }
+        (text === before ? same : replaced).push(g.label);
+        continue;
+      }
+      const base = parse(text).find((b) => b.isRoot && b.closed);
+      if (!base) return null;
+      const outer = padAt(text, base.start);
+      const pad = outer + '  ';
+      if (g.kind === 'function') {
+        text = `${text.slice(0, base.open + 1)}\n${pad}${indent(code, pad)}\n${text.slice(base.open + 1).replace(/^[ \t]*(?=\S)/, pad)}`;
+      } else {
+        const head = text.slice(0, base.end).trimEnd();
+        text = `${head}\n${head.endsWith('{') ? '' : '\n'}${pad}${indent(code, pad)}\n${outer}${text.slice(base.end)}`;
+      }
+      added.push(g.label);
+    }
+    return { text, replaced, added, same, lost: lostPaths(src, text) };
+  }
+
+  function removeRange(src, start, end) {
+    const from = src.lastIndexOf('\n', start - 1) + 1;
+    if (src.slice(from, start).trim()) return src.slice(0, start) + src.slice(end);
+    let to = end;
+    const rest = src.slice(end).match(/^[ \t]*\n/);
+    if (rest) to += rest[0].length;
+    // 앞뒤로 빈 줄이 겹치면 하나만 남김
+    const head = src.slice(0, from), tail = src.slice(to);
+    return /(\n[ \t]*\n|\{[ \t]*\n)$/.test(head) || /^[ \t]*\}/.test(tail) ? head.replace(/\n[ \t]*\n$/, '\n') + tail : head + tail;
+  }
+
+  // 채팅에서 복사한 글: 코드 표시와 둥근 따옴표를 정리하고 종류를 판단
+  function readPaste(raw) {
+    let t = raw.replace(/\r\n?/g, '\n').replace(/\u00a0/g, ' ').replace(/[‘’]/g, "'").replace(/[“”]/g, '"');
+    const fence = [...t.matchAll(/^[ \t]*```[^\n]*\n([\s\S]*?)^[ \t]*```/gm)];
+    t = (fence.length ? fence.map((f) => f[1]).join('\n') : t.replace(/^[ \t]*```.*$/gm, '')).trim();
+    if (!t) return { error: '붙여넣을 내용이 비어 있어요' };
+    if (!balanced(t)) return { error: '괄호가 맞지 않아요. 규칙이 중간에 잘리지 않았는지 확인해 주세요' };
+    const svc = serviceOf(t);
+    const list = items(t);
+    if (!list.length && !svc) return { error: /\ballow\b/.test(t) ? 'allow 줄만 있어서 어느 컬렉션인지 알 수 없어요. match로 시작하는 줄부터 복사해 주세요' : '규칙을 찾지 못했어요. match로 시작하는 부분을 복사했는지 확인해 주세요' };
+    return { text: t, full: !!svc, service: svc };
+  }
+
+  const Lib = { parse, lint, lineDiff, insertBlock, PRESETS, merge, readPaste, lostPaths, removeRange, balanced, items };
   if (typeof module !== 'undefined' && module.exports) { module.exports = Lib; return; }
 
   // ══════════ 2. 화면 ══════════
@@ -156,6 +288,8 @@
   let busy = false;
   let gen = 0;          // 프로젝트를 빠르게 바꿀 때 늦게 온 응답을 버림
   let editSetup = false;
+  let undo = [];        // 붙여넣기·추가·삭제 직전 내용
+  let openCol = null;   // 컬렉션별 탭에서 펼친 항목 { short, nth }
 
   function getToken() {
     try {
@@ -337,6 +471,7 @@
       const got = await fetchCurrent(name);
       if (my !== gen) return;
       cur = got;
+      resetUndo();
       let draft = null;
       try { draft = JSON.parse(ls.get(K.draft + name) || 'null'); } catch (e) { /* ignore */ }
       if (draft && draft.text !== cur.text) {
@@ -402,7 +537,7 @@
     $('rulesBarTitle').textContent = busy ? '처리 중…' : d ? '배포 안 한 수정이 있어요' : '서버와 같은 상태';
     $('rulesBarSub').textContent = cur ? `${$('rulesProject').value} · ${releaseLabel(cur.release.name)}` : '';
     $('rulesText').readOnly = busy;
-    for (const id of ['rulesProject', 'rulesTarget', 'btnRulesReload', 'btnRulesAdd', 'btnRulesReset']) $(id).disabled = busy;
+    for (const id of ['rulesProject', 'rulesTarget', 'btnRulesReload', 'btnRulesAdd', 'btnRulesReset', 'btnRulesFile', 'btnRulesPaste', 'btnRulesCopyAll', 'btnRulesUndo']) $(id).disabled = busy;
   }
   async function working(fn) {
     if (busy) return;
@@ -415,30 +550,185 @@
     $('rulesEdit').classList.toggle('hidden', tab !== 'edit');
     $('rulesCols').classList.toggle('hidden', tab !== 'cols');
     $('rulesVers').classList.toggle('hidden', tab !== 'vers');
-    if (tab === 'cols') renderCols();
+    if (tab === 'cols') { openCol = null; renderCols(); }
     if (tab === 'vers') loadVersions();
   }
 
   // ---------- 컬렉션별 ----------
   function renderCols() {
     const list = $('rulesColList');
-    const blocks = parse(text()).filter((b) => !b.isRoot);
+    const src = text();
+    const q = $('rulesColFind').value.trim().toLowerCase();
+    const all = parse(src).filter((b) => !b.isRoot);
+    const seen = {};
+    for (const b of all) { b.nth = seen[b.short] = (seen[b.short] || 0) + 1; }
+    $('rulesColFindBox').classList.toggle('hidden', all.length < 6 && !q);
+    const blocks = all.filter((b) => !q || b.short.toLowerCase().includes(q));
     list.replaceChildren(...blocks.map((b) => {
       const li = el('li');
+      const isOpenNow = !!openCol && openCol.short === b.short && openCol.nth === b.nth;
       const btn = el('button', 'r-col');
+      btn.setAttribute('aria-expanded', String(isOpenNow));
       btn.append(el('span', 'r-path', b.short));
-      if (!b.allows.length) btn.append(el('span', 'meta', '직접 적힌 허용 규칙이 없어요'));
-      for (const a of b.allows) {
-        const row = el('span', 'r-allow');
-        row.append(el('b', isOpen(a) ? 'open' : isShut(a) ? 'shut' : '', a.ops.join(', ')), el('code', null, a.cond === null ? '조건 없음' : a.cond));
-        btn.append(row);
+      if (!isOpenNow) {
+        if (!b.allows.length) btn.append(el('span', 'meta', '직접 적힌 허용 규칙이 없어요'));
+        for (const a of b.allows) {
+          const row = el('span', 'r-allow');
+          row.append(el('b', isOpen(a) ? 'open' : isShut(a) ? 'shut' : '', a.ops.join(', ')), el('code', null, a.cond === null ? '조건 없음' : a.cond));
+          btn.append(row);
+        }
       }
-      btn.addEventListener('click', () => jump(b.line));
+      btn.addEventListener('click', () => { openCol = isOpenNow ? null : { short: b.short, nth: b.nth }; renderCols(); });
       li.append(btn);
+      if (isOpenNow) li.append(blockEditor(src, b));
       return li;
     }));
-    if (!blocks.length) list.append(el('li', 'meta', '컬렉션별 규칙이 아직 없어요.'));
+    if (!blocks.length) list.append(el('li', 'meta', q ? '찾는 컬렉션이 없어요.' : '컬렉션별 규칙이 아직 없어요.'));
   }
+  const refreshCols = () => { if (!$('rulesCols').classList.contains('hidden')) renderCols(); };
+
+  // 컬렉션 하나만 고치는 칸 — 입력하는 대로 전체 규칙에 반영
+  function blockEditor(src, b) {
+    const box = el('div', 'r-block');
+    const pad = padAt(src, b.start);
+    const head = src.slice(0, b.start), tail = src.slice(b.end + 1);
+    const area = el('textarea', 'r-block-text');
+    area.value = dedent(src.slice(b.start, b.end + 1));
+    area.rows = Math.min(16, Math.max(5, area.value.split('\n').length + 1));
+    area.wrap = 'off'; area.spellcheck = false;
+    area.setAttribute('autocapitalize', 'off');
+    area.setAttribute('autocorrect', 'off');
+    area.setAttribute('aria-label', `${b.short} 규칙`);
+    const bad = el('p', 'r-bad hidden', '괄호가 맞지 않아요');
+    area.addEventListener('input', () => {
+      if (busy) return;
+      if (/[‘’“”]/.test(area.value)) {
+        const s = area.selectionStart, e = area.selectionEnd;
+        area.value = area.value.replace(/[‘’]/g, "'").replace(/[“”]/g, '"');
+        area.setSelectionRange(s, e);
+      }
+      $('rulesText').value = head + indent(area.value, pad) + tail;
+      bad.classList.toggle('hidden', balanced(area.value));
+      resetUndo();
+      changed();
+    });
+    const row = el('div', 'r-tools');
+    const copy = el('button', 'btn small', '복사');
+    copy.addEventListener('click', () => copyText(area.value));
+    const whole = el('button', 'btn small', '전체에서 보기');
+    whole.addEventListener('click', () => jump(b.line));
+    const del = el('button', 'btn small danger', '삭제');
+    del.addEventListener('click', async () => {
+      const now = text();
+      const ok = await sheetConfirm({
+        title: `${b.short} 규칙을 지울까요?`,
+        body: el('p', 'sheet-note', '편집기에서만 지워요. 배포하면 적용되고, 다른 허용 규칙이 없으면 이 데이터를 읽거나 쓸 수 없게 돼요.'),
+        ok: '지우기', danger: true,
+      });
+      if (!ok || !cur || busy || text() !== now) return;
+      const end = now.length - tail.length;
+      openCol = null;
+      replaceText(removeRange(now, commentStart(now, b.start), end));
+      renderCols();
+      toast('지웠어요. 배포해야 적용돼요', 'ok');
+    });
+    row.append(copy, whole, del);
+    box.append(area, bad, row);
+    return box;
+  }
+  $('rulesColFind').addEventListener('input', () => { openCol = null; renderCols(); });
+
+  // ---------- 붙여넣기 ----------
+  function replaceText(next) {
+    undo.push(text());
+    $('rulesText').value = next;
+    $('rulesNote').classList.add('hidden');
+    $('btnRulesUndo').classList.remove('hidden');
+    changed();
+  }
+  function resetUndo() {
+    undo = [];
+    $('btnRulesUndo').classList.add('hidden');
+    $('rulesNote').classList.add('hidden');
+  }
+  $('btnRulesUndo').addEventListener('click', () => {
+    if (!undo.length || !cur || busy) return;
+    $('rulesText').value = undo.pop();
+    $('btnRulesUndo').classList.toggle('hidden', !undo.length);
+    $('rulesNote').classList.add('hidden');
+    openCol = null;
+    changed();
+    refreshCols();
+    toast('직전 상태로 돌아갔어요', 'ok');
+  });
+
+  async function copyText(t) {
+    try { await navigator.clipboard.writeText(t); toast('복사했어요', 'ok'); }
+    catch (e) { toast('복사하지 못했어요. 길게 눌러서 복사해 주세요', 'err'); }
+  }
+  $('btnRulesCopyAll').addEventListener('click', () => { if (cur) copyText(text()); });
+
+  $('btnRulesPaste').addEventListener('click', async () => {
+    if (!cur || busy) return;
+    const at = cur;
+    let raw = '';
+    try { raw = await navigator.clipboard.readText(); }
+    catch (e) { // 권한을 거절했거나 지원하지 않는 브라우저
+      const area = el('textarea', 'r-block-text');
+      area.rows = 9; area.spellcheck = false;
+      area.placeholder = '여기를 길게 눌러 붙여넣어요';
+      area.setAttribute('aria-label', '붙여넣을 규칙');
+      if (!await sheetConfirm({ title: '규칙 붙여넣기', body: area, ok: '넣기' })) return;
+      raw = area.value;
+    }
+    if (cur === at && !busy) await paste(raw);
+  });
+
+  // 받은 규칙 파일을 그대로 넣기
+  $('rulesFile').addEventListener('change', async () => {
+    const f = $('rulesFile').files[0];
+    const at = cur;
+    $('rulesFile').value = '';
+    if (!f || !cur || busy) return;
+    if (f.size > 256 * 1024) { toast('파일이 너무 커요. 규칙은 256KB까지 쓸 수 있어요', 'err', 5000); return; }
+    let raw;
+    try { raw = new TextDecoder('utf-8', { fatal: true }).decode(await f.arrayBuffer()); }
+    catch (e) { toast('글자로 된 규칙 파일이 아니에요', 'err', 5000); return; }
+    if (cur === at && !busy) await paste(raw);
+  });
+  $('btnRulesFile').addEventListener('click', () => $('rulesFile').click());
+
+  async function paste(raw) {
+    const p = readPaste(raw);
+    if (p.error) { toast(p.error, 'err', 6000); return; }
+    const mine = service(cur.release.name) === 'storage' ? 'firebase.storage' : 'cloud.firestore';
+    if (p.service && p.service !== mine) { toast(`${p.service === 'firebase.storage' ? 'Storage' : 'Firestore'} 규칙이에요. 위에서 대상을 바꾼 뒤 붙여넣어 주세요`, 'err', 6000); return; }
+    const src = text();
+    let r = null;
+    if (p.full) {
+      // 전체 규칙이면 통째로 교체. 사라지는 컬렉션은 아래 요약과 배포 확인창에서 알려 줌
+      const before = new Map(items(src).map((i) => [i.key, src.slice(i.start, i.end)]));
+      const now = items(p.text);
+      r = { text: p.text + '\n', lost: lostPaths(src, p.text), same: [], added: now.filter((i) => !before.has(i.key)).map((i) => i.label),
+        replaced: now.filter((i) => before.has(i.key) && dedent(before.get(i.key)) !== dedent(p.text.slice(i.start, i.end))).map((i) => i.label) };
+    }
+    if (!r) r = merge(src, p.text);
+    if (!r) { toast('넣을 자리를 찾지 못했어요. 편집 탭에서 괄호가 맞는지 확인해 주세요', 'err', 5000); return; }
+    if (r.text.trim() === src.trim()) { toast('지금 규칙과 똑같아요. 바뀐 게 없어요', 'info'); return; }
+    openCol = null;
+    replaceText(r.text);
+    refreshCols();
+    const line = (cls, k, arr) => { const d = el('div', cls); d.append(el('b', null, `${k} ${arr.length}`), el('span', null, [...new Set(arr)].join(', '))); return d; };
+    $('rulesNote').replaceChildren(...[
+      r.replaced.length && line('', '바뀜', r.replaced),
+      r.added.length && line('', '추가', r.added),
+      r.lost.length && line('lost', '사라짐', r.lost),
+      !r.replaced.length && !r.added.length && !r.lost.length && el('div', null, '컬렉션 규칙 말고 다른 부분이 바뀌었어요.'),
+    ].filter(Boolean));
+    $('rulesNote').classList.remove('hidden');
+    toast(p.full ? '전체 규칙을 바꿨어요. 배포해야 적용돼요' : '제자리에 넣었어요. 배포해야 적용돼요', 'ok');
+  }
+
   function fillPresets() {
     const st = service(cur.release.name) === 'storage';
     $('rulesColLabel').textContent = st ? '폴더 이름' : '컬렉션 이름';
@@ -460,9 +750,8 @@
     const preset = PRESETS[service(cur.release.name)].find((p) => p.id === $('rulesPreset').value);
     const r = insertBlock(text(), name, preset);
     if (!r) { toast('넣을 자리를 찾지 못했어요. 편집 탭에서 괄호가 맞는지 확인해 주세요', 'err', 5000); return; }
-    $('rulesText').value = r.text;
+    replaceText(r.text);
     $('rulesColName').value = '';
-    changed();
     jump(lineOf(r.text, r.at));
     toast('규칙을 넣었어요. 배포해야 적용돼요', 'ok');
   });
@@ -504,16 +793,18 @@
 
   function confirmApply({ title, ok, live, next, moved, lost }) {
     const risks = lint(next).filter((i) => i.level === 'danger');
+    const gone = lostPaths(live.text, next);
     const body = [
       kv('프로젝트', cur.release.name.split('/')[1]),
       kv('대상', releaseLabel(cur.release.name)),
       moved ? el('div', 'notice err-text', '불러온 뒤에 다른 곳에서 규칙이 바뀌었어요. 아래 빨간 줄이 지워도 되는 내용인지 꼭 확인해 주세요.') : null,
+      gone.length ? el('div', 'notice err-text', `사라지는 컬렉션 규칙 ${gone.length}개: ${gone.join(', ')}`) : null,
       lost ? el('div', 'notice warn', '편집기에 있는 배포 안 한 수정 내용은 사라져요.') : null,
       ...risks.map((r) => el('div', 'notice err-text', `${r.line}줄 · ${r.text}`)),
       diffNode(live.text, next),
       el('p', 'sheet-note', '이 프로젝트를 쓰는 사이트와 앱 전체에 적용돼요. 다 퍼지는 데 몇 분 걸릴 수 있어요.'),
     ];
-    return sheetConfirm({ title, body, ok, danger: !!risks.length || moved });
+    return sheetConfirm({ title, body, ok, danger: !!risks.length || !!gone.length || moved });
   }
 
   async function publish(rulesetName) {
@@ -538,6 +829,7 @@
     ls.del(K.draft + cur.release.name);
     cur = { release: Object.assign({}, cur.release, { rulesetName, updateTime: new Date().toISOString() }), rulesetName, source, text: next };
     $('rulesText').value = next;
+    resetUndo();
     $('rulesMeta').textContent = `마지막 배포 ${when(cur.release.updateTime)}`;
     changed();
     setTab('edit');
@@ -547,7 +839,7 @@
   $('btnRulesReset').addEventListener('click', async () => {
     if (!cur) return;
     const ok = await sheetConfirm({ title: '수정한 내용을 버릴까요?', body: el('p', 'sheet-note', '서버에 적용된 규칙으로 돌아가요. 버린 내용은 되살릴 수 없어요.'), ok: '버리기', danger: true });
-    if (ok && cur) { $('rulesText').value = cur.text; changed(); }
+    if (ok && cur) { $('rulesText').value = cur.text; resetUndo(); changed(); refreshCols(); }
   });
 
   // ---------- 이전 버전 ----------
@@ -653,6 +945,7 @@
       t.value = t.value.replace(/[‘’]/g, "'").replace(/[“”]/g, '"');
       t.setSelectionRange(s, e);
     }
+    resetUndo();
     changed();
   });
 

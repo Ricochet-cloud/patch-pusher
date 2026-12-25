@@ -266,6 +266,15 @@
       <div id="rulesError" class="error hidden" role="alert"></div>
 
       <section id="rulesMain" class="card hidden">
+        <div class="r-tools r-paste">
+          <button id="btnRulesFile" class="btn primary"><span data-icon="file"></span>파일로 바꾸기</button>
+          <input id="rulesFile" type="file" class="hidden" aria-label="규칙 파일">
+          <button id="btnRulesPaste" class="btn"><span data-icon="clipboard"></span>붙여넣기</button>
+          <button id="btnRulesCopyAll" class="btn"><span data-icon="copy"></span>전체 복사</button>
+          <button id="btnRulesUndo" class="btn hidden"><span data-icon="undo"></span>실행 취소</button>
+        </div>
+        <p class="hint r-paste-hint">전체 규칙을 넣으면 통째로 바뀌어요. 지우지 않고 바로 넣으면 돼요.</p>
+        <div id="rulesNote" class="r-note hidden" role="status"></div>
         <div class="tabs r-tabs">
           <button class="tab on" data-rtab="edit">편집</button>
           <button class="tab" data-rtab="cols">컬렉션별</button>
@@ -280,6 +289,7 @@
           <button id="btnRulesReset" class="btn small ghost r-gap"><span data-icon="undo"></span>수정 취소</button>
         </div>
         <div id="rulesCols" class="hidden">
+          <div id="rulesColFindBox" class="hidden"><input id="rulesColFind" type="search" placeholder="컬렉션 찾기" aria-label="컬렉션 찾기" autocomplete="off" autocapitalize="off"></div>
           <ul id="rulesColList" class="r-list"></ul>
           <h3 class="r-sub">규칙 추가</h3>
           <label class="field"><span id="rulesColLabel">컬렉션 이름</span>

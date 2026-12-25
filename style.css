@@ -605,3 +605,19 @@ body.rules-open { overflow: hidden; }
 .r-ver { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 52px; font-size: 14px; }
 .r-bar { display: flex; align-items: center; gap: 8px; padding: 10px 16px calc(10px + env(safe-area-inset-bottom)); background: var(--card); border-top: 1px solid var(--line); }
 .r-diff { max-height: 38vh; overflow: auto; border: 1px solid var(--line); border-radius: 10px; }
+
+/* 규칙: 붙여넣기 · 컬렉션 하나만 고치기 */
+.r-tools { display: flex; flex-wrap: wrap; gap: 8px; }
+.r-paste .btn { flex: 1 1 auto; padding: 10px 12px; white-space: nowrap; }
+.r-paste-hint { margin: 8px 0 12px; }
+.r-note { margin: 0 0 12px; padding: 10px 12px; border-radius: 10px; background: var(--blue-soft); font-size: 13px; }
+.r-note div { display: flex; gap: 8px; }
+.r-note div + div { margin-top: 4px; }
+.r-note b { flex: none; }
+.r-note span { min-width: 0; overflow-wrap: anywhere; font-family: var(--mono); font-size: 12px; line-height: 20px; }
+.r-note .lost { color: var(--red); }
+.r-block { padding: 0 0 14px; }
+textarea.r-block-text { font: 13px/20px var(--mono); white-space: pre; overflow: auto; background: var(--code-bg); }
+.r-block .r-tools { margin-top: 8px; }
+.r-bad { margin: 6px 0 0; font-size: 13px; color: var(--red); }
+@media (pointer: coarse) { textarea.r-block-text { font-size: 16px; line-height: 24px; } .r-block .btn.small { min-height: 42px; } }
